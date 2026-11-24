@@ -1,5 +1,7 @@
 import { Matrix } from "./matrix";
 import fs from "node:fs";
+import type { Optimizer } from "./loss/adamw";
+import { tqdm } from "./utils/tqdm";
 
 export type Sample = { input: Tensor; label: Tensor };
 
@@ -22,13 +24,17 @@ export class Tensor3D extends Tensor {
 export type TrainingConfig = {
   max_epochs?: number;
   batch_size?: number;
-  learning_rate?: number;
+  learning_rate?: number | Optimizer;
+  benchmark_every?: number;
+  best_weights?: string;
 };
 
 export class NeuralNetwork {
   constructor(private readonly loss_fn: Benchmarker) {}
 
   layers: Layer[] = [];
+  private background_writes = new Map<string, Promise<void>>();
+
   add_layer(layer: Layer) {
     this.layers.push(layer);
     return this;
@@ -82,19 +88,30 @@ export class NeuralNetwork {
     console.log(` - Output dimensions: (${current.rows} x ${current.columns} x ${current.channels ?? 1})`);
   }
 
-  private run_epoch(samples: Sample[], config?: TrainingConfig) {
+  private run_epoch(samples: Sample[], epoch_index: number, config?: TrainingConfig) {
     const batch_size = config?.batch_size ?? 32;
     const learning_rate = config?.learning_rate ?? 1.0;
 
     let total_loss = 0;
     let count = 0;
 
-    for (let b = 0; b < samples.length; b += batch_size) {
+    const total_batches = Math.ceil(samples.length / batch_size);
+    const progress = tqdm(epoch_index);
+
+    for (let b = 0, batch_index = 0; b < samples.length; b += batch_size, batch_index++) {
       const chunk = samples.slice(b, b + batch_size);
       let cumulative_patches: Patch[] | null = null;
       let batch_loss = 0;
 
-      for (const sample of chunk) {
+      for (let sample_index = 0; sample_index < chunk.length; sample_index++) {
+        const sample = chunk[sample_index];
+
+        progress.update(
+          { current: batch_index + 1, total: total_batches },
+          { current: sample_index + 1, total: chunk.length },
+          batch_loss,
+        );
+
         const pred = this.forward(sample.input);
         batch_loss += this.loss_fn.compute_loss(sample.label, pred.final);
 
@@ -105,28 +122,45 @@ export class NeuralNetwork {
 
       // get_updates returns updates in reverse order (last layer first), so reverse
       // before zipping onto this.layers (first layer first).
-      const normalized = cumulative_patches!.map((e) => e.scale(learning_rate / chunk.length)).reverse();
-      for (let i = 0; i < this.layers.length; i++) this.layers[i].update(normalized[i]);
+      if (typeof learning_rate === "number") {
+        const normalized = cumulative_patches!.map((e) => e.scale(learning_rate / chunk.length)).reverse();
+        for (let i = 0; i < this.layers.length; i++) this.layers[i].update(normalized[i]);
+      } else {
+        // the optimizer applies its own learning rate and state, so the
+        // patches are only averaged over the batch, not scaled by a rate
+        const normalized = cumulative_patches!.map((e) => e.scale(1 / chunk.length)).reverse();
+        learning_rate.step(this.layers, normalized);
+      }
 
       total_loss += batch_loss;
       count += chunk.length;
     }
 
-    return total_loss / count;
+    const ret = total_loss / count;
+    progress.finish(ret);
+    return ret;
   }
 
   train(samples: Sample[], config?: TrainingConfig) {
     const max_epochs = config?.max_epochs ?? 100;
+    const benchmark_every = config?.benchmark_every ?? 10;
+    const best_weights = config?.best_weights;
     let last_overall_pct = null as number | null;
+    let best_pct = -1;
 
     for (let i = 0; i <= max_epochs; i++) {
-      const t = this.run_epoch(samples, config);
-      console.log(`Epoch ${i}. Loss: ${t}`);
+      const t = this.run_epoch(samples, i, config);
 
-      if (i % 10 == 0) {
+      if (i % benchmark_every == 0) {
         const figures = this.loss_fn.benchmark(this);
         if (last_overall_pct == null || last_overall_pct <= figures) last_overall_pct = figures;
         // else break;
+
+        if (best_weights != null && figures > best_pct) {
+          best_pct = figures;
+          this.save(best_weights);
+          console.log(`Best weights (accuracy ${figures.toFixed(1)}% at epoch ${i}) saved to ${best_weights}`);
+        }
       }
     }
 
@@ -146,6 +180,11 @@ export abstract class Layer<JSONFormat = any> {
   abstract forward(input: Tensor): LayerPropogationOutput;
   abstract get_updates(tensor: Tensor, activations: LayerPropogationOutput): { new_error: Tensor; patch: Patch };
   abstract update(patch: Patch): void;
+
+  // visitor hook: apply the given optimizer's update rule to this layer's
+  // parameters. Each layer knows how to pair its own matrices with the
+  // matching patch, so the optimizer stays layer-agnostic.
+  abstract accept(optimizer: Optimizer, patch: Patch): void;
 
   abstract to_json(): JSONFormat;
   abstract describe(c: Description): { next: Description; str: string };

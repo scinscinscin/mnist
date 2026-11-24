@@ -557,7 +557,7 @@ fileFallback.addEventListener("change", () => {
 
 (async () => {
   try {
-    const res = await fetch("weights_cnn.json");
+    const res = await fetch("weights_cnn_best.json");
     if (!res.ok) throw new Error(res.status);
     await loadModel(await res.json());
   } catch {

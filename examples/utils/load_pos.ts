@@ -3,9 +3,9 @@ import { Sparse, buildProductions } from "@scinorandex/sparse";
 import fs from "fs";
 import path from "path";
 import { PorterStemmer } from "natural";
-import { load_model } from "./word2vec/model";
 import { Matrix } from "../../src/matrix";
 import { Sample, Tensor3D } from "../../src/network";
+import { load_embeddings } from "./load_model";
 
 // prettier-ignore
 export enum TokenType {
@@ -190,7 +190,8 @@ const GRAMMAR_FILE = path.join(process.cwd(), "./examples/utils/json_append_gram
 
 // This variable sets whether to only include words
 const TRY_STEMMING_WORDS = false;
-export function load_pos(p = "./datasets/pos/train.json") {
+
+export async function load_pos(p = "./datasets/pos/train.json", existing_labels = [] as string[], use_gensim = true) {
   const str = fs.readFileSync(path.join(process.cwd(), p), { encoding: "utf-8" });
   const lexer = lexerGenerator.compile().generate(str, () => ({}));
   const productions = buildProductions(fs.readFileSync(GRAMMAR_FILE, "utf8"));
@@ -204,8 +205,8 @@ export function load_pos(p = "./datasets/pos/train.json") {
     },
   });
 
-  const vectors_path = path.join(process.cwd(), "./examples/utils/word2vec/vectors.txt");
-  const word2vec = load_model(vectors_path);
+  const model = await load_embeddings("glove");
+  console.log("Loaded word embedding model with " + model.words + " words");
 
   const parse_result = parser.parse();
   const root_node = parse_result.result as ListNode<ObjectNode>;
@@ -215,30 +216,30 @@ export function load_pos(p = "./datasets/pos/train.json") {
 
   for (const p of root_node.get_items_reversed()) {
     const sample = p.to_json() as { labels: string[]; words: string[] };
-    // const stemmed_words = stem(sample.words);
 
     const word_vectors = [] as number[][];
     const tags = [] as string[];
 
     for (let i = 0; i < sample.words.length; i++) {
       // Try to get the vector of the unstemmed word
-      let vector = word2vec.get_vector(sample.words[i]);
+      let vector = model.get_vector(sample.words[i]);
 
       // If no vector found and TRY_STEMMING is true then try to get the vector from the stemmed version
       // Generally this should lead to lower accuracy since verbs can be stemmed to only nouns while their tag
       // is unchanged.
-      if (vector == null && TRY_STEMMING_WORDS) vector = word2vec.get_vector(PorterStemmer.stem(sample.words[i]));
-      if (vector == null) continue;
+      if (vector == null && TRY_STEMMING_WORDS) vector = model.get_vector(PorterStemmer.stem(sample.words[i]));
+      if (vector == null) vector = model.get_zero_vector();
 
       word_vectors.push(vector.to_number_array());
       tags.push(sample.labels[i]);
       pos_labels.add(sample.labels[i]);
     }
 
+    if (word_vectors.length == 0 || tags.length == 0) continue;
     raw_samples.push([word_vectors, tags]);
   }
 
-  const pos_label_incides = [...pos_labels];
+  const pos_label_indices = existing_labels.length > 0 ? existing_labels : [...pos_labels];
   const ret = [] as Sample[];
 
   for (const [vectors, labels] of raw_samples) {
@@ -248,8 +249,8 @@ export function load_pos(p = "./datasets/pos/train.json") {
     for (let i = 0; i < labels.length; i++) {
       const vector = Matrix.from_existing([vectors[i]]);
 
-      const index = pos_label_incides.indexOf(labels[i]);
-      const one_shot = Matrix.init(1, pos_label_incides.length);
+      const index = pos_label_indices.indexOf(labels[i]);
+      const one_shot = Matrix.init(1, pos_label_indices.length);
       one_shot.arr[0][index] = 1;
 
       word_embeddings.push(vector);
@@ -259,5 +260,6 @@ export function load_pos(p = "./datasets/pos/train.json") {
     ret.push({ input: new Tensor3D(word_embeddings), label: new Tensor3D(label_vectors) });
   }
 
-  return { samples: ret, tags: pos_label_incides };
+  const size = model.size;
+  return { samples: ret, tags: pos_label_indices, size };
 }

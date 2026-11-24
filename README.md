@@ -13,7 +13,8 @@ It is not meant to be used in production, it has a limited set of features and p
 Here is an implementation of a regular multilayer perceptron, tasked to solve digit classification over the MNIST dataset:
 
 ```ts
-const nn = new NeuralNetwork();
+const benchmark = new ClassificationCrossEntropy1D(testing_samples, 10);
+const nn = new NeuralNetwork(benchmark);
 nn.add_layer(new FullyConnectedLayer(784, 64, sigmoid, seed++))
   .add_layer(new FullyConnectedLayer(64, 32, sigmoid, seed++))
   .add_layer(new FullyConnectedLayer(32, 10, softmax, seed++));
@@ -23,6 +24,7 @@ nn.describe({ rows: 1, columns: 784 });
 Here is an implementation of LeNet, a convolutional neural network architecture, for solving the same problem:
 
 ```ts
+const benchmark = new ClassificationCrossEntropy2D(testing_samples, 10);
 const nn = new NeuralNetwork();
 nn.add_layer(new ConvolutionalLayer({ rows: 5, cols: 5, input_channels: 1, output_channels: 6 }, relu, seed++, { padding: 2 }))
   .add_layer(new AveragePoolingLayer({ rows: 2, cols: 2 }))
@@ -47,11 +49,11 @@ const testing = samples.filter((e, i) => i > 4096 && i < 8192);
 const shuffled_training = fisher_yates(training, mulberry32(seed++));
 
 // Train the neural network using the following parameters
-const learning_rate = 0.05;
+const learning_rate = 0.05; // Can also replace with `new AdamW()`
 const batch_size = 32;
 const max_epochs = 100;
-const benchmark = new ClassificationCrossEntropyBenchmark(testing, 10);
-nn.train(shuffled_training, { max_epochs, batch_size, learning_rate, benchmark }).save("weights_cnn.json");
+nn.train(shuffled_training, { max_epochs, batch_size, learning_rate, best_weights: "weights_cnn_best.json" })
+  .save("weights_cnn.json");
 ```
 
 ### Implemented layers
@@ -66,13 +68,9 @@ Each layer is implemneted as a class that implements methods specific to the lay
 
 Forward pass calculations are stored for use in the backwards pass. Calculated weight updates are accumulated for an entire batch, and applied at the end of each, **implementing stochastic gradient descent (SGD)**.
 
-A benchmark is applied every 10 epochs against the test set to see if the model is regressing. If overall accuracy is lower than the previous benchmark, the training is stopped early.
+A benchmark is applied every `benchmark_every` epochs (default 10) against the test set to see if the model is regressing.
 
-### Things that would be nice to implement
-
- - A status bar that shows the current progress per epoch and has an estimated time until the end of epoch
- - Learning rate annealing system / dynamic learning rate like ADAM
- - Ability to save the best weights
+If `best_weights` is set to a filename, the weights of the best-scoring benchmark are written to that file as soon as a new best is found, so a crashed or early-stopped run still leaves the best model on disk.
 
 ---
 

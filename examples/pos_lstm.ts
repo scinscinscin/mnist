@@ -1,35 +1,40 @@
-import { relu, sigmoid, softmax } from "../src/activations";
-import { mulberry32 } from "../src/matrix";
+import { softmax } from "../src/activations";
+import { create_seed } from "../src/utils/rng";
 import { LSTMLayer } from "../src/layers/lstm";
-import { NeuralNetwork, Tensor3D } from "../src/network";
-import { fisher_yates } from "./utils/load_mnist";
-import { load_pos } from "./utils/load_pos";
+import { NeuralNetwork } from "../src/network";
 import { SequentialFullyConnectedLayer } from "../src/layers/sequential";
 import { ClassificationCrossEntropy2D } from "../src/loss/classification_2d";
+import { AdamW } from "../src/loss/adamw";
+import { load_pos_dataset, parse_options } from "./common";
 
-const W2V_EMBEDDING_SIZE = 200;
-const HIDDEN_SIZE = 128;
+const seed = create_seed(33);
+const { opts } = parse_options(process.argv.slice(2));
 
-const { samples, tags } = load_pos();
+async function main() {
+  // Load the training and testing dataset, and make testing dataset us the same tag indices
+  const { training, testing, embedding_size, tags } = await load_pos_dataset({
+    full_training_data: opts.full_training_data,
+    seed,
+  });
 
-let seed = 33;
-const training = samples.filter((e, i) => i <= 4096);
-const testing = samples.filter((e, i) => i > 4096 && i < 8192);
-const shuffled_training = fisher_yates(training, mulberry32(seed++));
+  const HIDDEN_SIZE = 128;
+  const benchmark = new ClassificationCrossEntropy2D(testing, tags.length, 5);
+  const lstm = new NeuralNetwork(benchmark)
+    .add_layer(new LSTMLayer(embedding_size, HIDDEN_SIZE, seed))
+    .add_layer(new SequentialFullyConnectedLayer(HIDDEN_SIZE, tags.length, softmax, seed));
 
-const benchmark = new ClassificationCrossEntropy2D(testing, tags.length, 5);
-const lstm = new NeuralNetwork(benchmark)
-  .add_layer(new LSTMLayer(W2V_EMBEDDING_SIZE, HIDDEN_SIZE, seed++))
-  .add_layer(new SequentialFullyConnectedLayer(HIDDEN_SIZE, tags.length, softmax, seed++));
+  const EXAMPLE_WORD_COUNT = 15;
+  lstm.describe({ rows: 1, columns: embedding_size, channels: EXAMPLE_WORD_COUNT });
 
-const EXAMPLE_WORD_COUNT = 15;
-lstm.describe({ rows: 1, columns: W2V_EMBEDDING_SIZE, channels: EXAMPLE_WORD_COUNT });
+  const learning_rate = new AdamW();
+  const batch_size = 32;
+  const best_weights = "weights_pos_lstm_best.json";
 
-const learning_rate = 0.5;
-const batch_size = 32;
-const max_epochs = 49;
+  const config = { max_epochs: opts.max_epochs, batch_size, learning_rate, best_weights };
+  lstm.train(training, config).save("weights_pos_lstm.json");
 
-lstm.train(shuffled_training, { max_epochs, batch_size, learning_rate }).save("weights_pos_lstm.json");
+  console.log("\nFinal network accuracy");
+  benchmark.benchmark(lstm);
+}
 
-console.log("\nFinal network accuracy");
-benchmark.benchmark(lstm);
+main();

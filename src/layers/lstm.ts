@@ -1,6 +1,8 @@
 import { sigmoid, tanh } from "../activations";
 import { Matrix } from "../matrix";
 import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor3D } from "../network";
+import type { Optimizer } from "../loss/adamw";
+import { Seed } from "../utils/rng";
 
 // An LSTM processes a whole sequence in one forward pass (backpropagation
 // through time in get_updates), so the network's per-sample training loop
@@ -21,16 +23,19 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
   constructor(
     public readonly input_size: number,
     public readonly hidden_size: number,
-    seed: number,
+    seed: Seed,
   ) {
     super();
 
     const num_gate_inputs = input_size + hidden_size + 1;
     const scale = 1 / Math.sqrt(input_size + hidden_size);
     this.input_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed, scale);
-    this.forget_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed + 1, scale);
-    this.candidate_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed + 2, scale);
-    this.output_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed + 3, scale);
+    this.forget_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed, scale);
+    // bias the forget gate towards remembering: its bias row is initialized to
+    // +1 so the gate starts above 0.5 (sigmoid(1) ~= 0.73)
+    this.forget_gate_weights.arr[num_gate_inputs - 1] = Array(hidden_size).fill(1);
+    this.candidate_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed, scale);
+    this.output_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed, scale);
   }
 
   forward(input: Tensor): LSTMLayerOutput {
@@ -116,6 +121,20 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
       this.candidate_gate_weights = this.candidate_gate_weights.add(changes.candidate_gate_updates);
       this.output_gate_weights = this.output_gate_weights.add(changes.output_gate_updates);
     } else throw new Error("Incorrect class");
+  }
+
+  accept(optimizer: Optimizer, changes: Patch) {
+    if (changes instanceof LSTMLayerPatch == false) throw new Error("Incorrect class");
+    const [input_gate, forget_gate, candidate_gate, output_gate] = optimizer.step_pairs(this, [
+      [this.input_gate_weights, changes.input_gate_updates],
+      [this.forget_gate_weights, changes.forget_gate_updates],
+      [this.candidate_gate_weights, changes.candidate_gate_updates],
+      [this.output_gate_weights, changes.output_gate_updates],
+    ]);
+    this.input_gate_weights = input_gate;
+    this.forget_gate_weights = forget_gate;
+    this.candidate_gate_weights = candidate_gate;
+    this.output_gate_weights = output_gate;
   }
 
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {

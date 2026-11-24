@@ -1,6 +1,8 @@
 import { Activation1D } from "../activations";
 import { Matrix } from "../matrix";
 import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor2D, Tensor3D } from "../network";
+import type { Optimizer } from "../loss/adamw";
+import { Seed } from "../utils/rng";
 
 export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnectedLayerSerialized> {
   matrix: Matrix;
@@ -10,7 +12,7 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
     public readonly input: number,
     public readonly output: number,
     activation: Activation1D,
-    seed: number,
+    seed: Seed,
   ) {
     super();
 
@@ -50,6 +52,12 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
   update(changes: Patch) {
     if (changes instanceof SequentialFullyConnectedLayerPatch) this.matrix = this.matrix.add(changes.updates);
     else throw new Error("Incorrect class");
+  }
+
+  accept(optimizer: Optimizer, changes: Patch) {
+    if (changes instanceof SequentialFullyConnectedLayerPatch == false) throw new Error("Incorrect class");
+    const [weights] = optimizer.step_pairs(this, [[this.matrix, changes.updates]]);
+    this.matrix = weights;
   }
 
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {

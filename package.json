@@ -4,21 +4,23 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "vitest run"
+    "test": "vitest run",
+    "tc": "tsc --noEmit"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
-    "@scinorandex/slex": "^0.2.0",
-    "@scinorandex/sparse": "^0.1.6",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.6",
     "vitest": "^5.1.0"
   },
   "dependencies": {
+    "tsx": "^4.23.15",
+    "@scinorandex/slex": "^0.2.0",
+    "@scinorandex/sparse": "^0.1.6",
+    "@scinorandex/embeddings": "^0.0.1",
     "@types/node": "^26.6.6",
     "natural": "^8.2.6"
   }

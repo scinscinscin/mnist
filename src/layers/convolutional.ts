@@ -1,6 +1,8 @@
 import { Activation1D } from "../activations";
 import { Matrix } from "../matrix";
 import { Description, Layer, LayerPropogationOutput, NoopPatch, Patch, Tensor, Tensor2D, Tensor3D } from "../network";
+import type { Optimizer } from "../loss/adamw";
+import { Seed } from "../utils/rng";
 
 interface ConvolutionalLayerSerialized {
   kernels: Matrix[][];
@@ -15,7 +17,7 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
   constructor(
     kconfig: { rows: number; cols: number; input_channels: number; output_channels: number },
     public readonly activation: Activation1D,
-    seed: number,
+    seed: Seed,
     public readonly options?: { padding?: number; stride?: number; dilation?: number },
   ) {
     super();
@@ -31,7 +33,7 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
     for (let i = 0; i < kconfig.output_channels; i++) {
       const kernel = [] as Matrix[];
       for (let j = 0; j < kconfig.input_channels; j++)
-        kernel.push(Matrix.from_uniform(kconfig.rows, kconfig.cols, seed++, scale));
+        kernel.push(Matrix.from_uniform(kconfig.rows, kconfig.cols, seed, scale));
       kernels.push(kernel);
       bias.push(0);
     }
@@ -103,6 +105,26 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
 
     this.kernels = this.kernels.map((kernel, oc) => kernel.map((k, ci) => k.add(patch.updates[oc][ci])));
     this.bias = this.bias.map((b, i) => b + patch.bias[i]);
+  }
+
+  accept(optimizer: Optimizer, patch: Patch) {
+    if (patch instanceof ConvolutionalLayerPatch == false) throw new Error("Incorrect class");
+
+    const pairs = [] as [Matrix, Matrix][];
+    for (let oc = 0; oc < this.kernels.length; oc++)
+      for (let ci = 0; ci < this.kernels[oc].length; ci++) pairs.push([this.kernels[oc][ci], patch.updates[oc][ci]]);
+    // the biases are scalars; fold them into a 1 x N row to reuse step_pairs
+    pairs.push([Matrix.from_existing([this.bias]), Matrix.from_existing([patch.bias])]);
+
+    const updated = optimizer.step_pairs(this, pairs);
+    const kernels = [] as Matrix[][];
+    for (let oc = 0; oc < this.kernels.length; oc++) {
+      const kernel = [] as Matrix[];
+      for (let ci = 0; ci < this.kernels[oc].length; ci++) kernel.push(updated[oc * this.kernels[oc].length + ci]);
+      kernels.push(kernel);
+    }
+    this.kernels = kernels;
+    this.bias = updated[updated.length - 1].arr[0];
   }
 
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
@@ -306,6 +328,9 @@ export class MaxPoolingLayer extends Layer<MaxPoolingLayerSerialized> {
 
   update() {}
 
+  // no parameters to update
+  accept() {}
+
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
     if (error instanceof Tensor3D == false || propogation_output instanceof MaxPoolingLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
@@ -427,6 +452,9 @@ export class AveragePoolingLayer extends Layer<AveragePoolingLayerSerialized> {
 
   update() {}
 
+  // no parameters to update
+  accept() {}
+
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
     if (error instanceof Tensor3D == false || propogation_output instanceof AveragePoolingLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
@@ -547,6 +575,9 @@ export class FlattenLayer extends Layer<FlattenLayerLayerSerialized> {
   }
 
   update() {}
+
+  // no parameters to update
+  accept() {}
 
   to_json() {
     return { rows: this.rows, cols: this.cols, channels: this.channels };

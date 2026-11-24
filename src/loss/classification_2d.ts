@@ -1,5 +1,6 @@
 import { Matrix } from "../matrix";
 import { Benchmarker, NeuralNetwork, Sample, Tensor, Tensor3D } from "../network";
+import { compute_label_metrics, macro_average, pct } from "../metrics";
 
 export class ClassificationCrossEntropy2D extends Benchmarker {
   constructor(
@@ -34,6 +35,7 @@ export class ClassificationCrossEntropy2D extends Benchmarker {
 
   benchmark(nn: NeuralNetwork) {
     const correct_per_label = new Array(this.labal_count).fill(0);
+    const predicted_per_label = new Array(this.labal_count).fill(0);
     const total_per_label = new Array(this.labal_count).fill(0);
     let total_correct = 0;
     let total_count = 0;
@@ -50,6 +52,7 @@ export class ClassificationCrossEntropy2D extends Benchmarker {
         const true_label = labels[i].arr[0].indexOf(1);
 
         total_per_label[true_label]++;
+        predicted_per_label[predicted]++;
         total_count++;
         if (predicted === true_label) {
           correct_per_label[true_label]++;
@@ -67,15 +70,29 @@ export class ClassificationCrossEntropy2D extends Benchmarker {
       }
     }
 
+    const per_label_metrics = [] as ReturnType<typeof compute_label_metrics>[];
     console.log("\nBenchmark results:");
     for (let i = 0; i < this.labal_count; i++) {
-      const pct = total_per_label[i] > 0 ? ((correct_per_label[i] / total_per_label[i]) * 100).toFixed(1) : "0.0";
-      console.log(`Label ${i}: ${correct_per_label[i]}/${total_per_label[i]} correct (${pct}%)`);
+      const m = compute_label_metrics(
+        correct_per_label[i],
+        predicted_per_label[i] - correct_per_label[i],
+        total_per_label[i] - correct_per_label[i],
+      );
+
+      per_label_metrics.push(m);
+      console.log(
+        `Label ${i}: ${correct_per_label[i]}/${total_per_label[i]} correct (${pct(m.recall)} acc / recall, ${pct(m.precision)} precision, ${pct(m.f1)} f1)`,
+      );
     }
 
     const overall_pct_n = (total_correct / total_count) * 100;
     const overall_pct = overall_pct_n.toFixed(1);
     console.log(`Overall accuracy: ${total_correct}/${total_count} correct (${overall_pct}%)`);
+
+    const macro = macro_average(per_label_metrics);
+    console.log(
+      `Overall (macro avg): ${pct(macro.precision)} precision, ${pct(macro.recall)} recall, ${pct(macro.f1)} f1`,
+    );
 
     if (this.top_k != null) {
       const top_k_pct_n = (top_k_correct / total_count) * 100;
