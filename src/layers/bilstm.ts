@@ -1,8 +1,8 @@
 import { Matrix } from "../matrix";
-import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor3D } from "../network";
+import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor3D, register_layer } from "../network";
 import type { Optimizer } from "../loss/adamw";
-import { LSTMLayer, LSTMLayerOutput, LSTMLayerPatch, LSTMLayerSerialized } from "./lstm";
-import { Seed } from "../utils/rng";
+import { LSTMLayer, LSTMLayerOutput, LSTMLayerPatch, LSTMLayerSerialized, lstm_layer_from_serialized } from "./lstm";
+import { Seed, create_seed } from "../utils/rng";
 
 // A bidirectional LSTM runs the sequence twice: a forward LSTMLayer over the
 // steps as-is and a backward LSTMLayer over the reversed steps. The output of
@@ -16,6 +16,7 @@ import { Seed } from "../utils/rng";
 // directions' errors propagated back to the input are summed onto the original
 // step order.
 export class BiLSTMLayer extends Layer<BiLSTMLayerSerialized> {
+  readonly type = "BiLSTMLayer";
   forward_lstm: LSTMLayer;
   backward_lstm: LSTMLayer;
 
@@ -126,12 +127,14 @@ export class BiLSTMLayer extends Layer<BiLSTMLayerSerialized> {
     };
   }
 
+  get_params() {
+    return { input_size: this.input_size, hidden_size: this.hidden_size };
+  }
+
   to_json(): BiLSTMLayerSerialized {
     return {
       forward: this.forward_lstm.to_json(),
       backward: this.backward_lstm.to_json(),
-      input_size: this.input_size,
-      hidden_size: this.hidden_size,
     };
   }
 
@@ -188,6 +191,11 @@ export class BiLSTMLayerPatch extends Patch {
 export interface BiLSTMLayerSerialized {
   forward: LSTMLayerSerialized;
   backward: LSTMLayerSerialized;
-  input_size: number;
-  hidden_size: number;
 }
+
+register_layer("BiLSTMLayer", (data) => {
+  const layer = new BiLSTMLayer(data.params.input_size, data.params.hidden_size, create_seed(0));
+  layer.forward_lstm = lstm_layer_from_serialized(data.forward);
+  layer.backward_lstm = lstm_layer_from_serialized(data.backward);
+  return layer;
+});

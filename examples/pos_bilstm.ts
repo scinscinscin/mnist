@@ -31,7 +31,7 @@ async function main() {
   const best_weights = "weights_pos_bilstm_best.json";
 
   const config = { max_epochs: opts.max_epochs, batch_size, learning_rate, best_weights };
-  lstm.train(training, config).save("weights_pos_bilstm.json");
+  lstm.train(training, config).save("weights_pos_bilstm.json", { best: true });
 
   console.log("\nFinal network accuracy");
   benchmark.benchmark(lstm);

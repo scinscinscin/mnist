@@ -166,19 +166,22 @@
 
 <script>
 // ---------------------------------------------------------------------------
-// Inference for the CNN defined in src/index_cnn.ts:
-//   conv 5x5 (1->6, relu, padding 2)  [padding is not in the JSON; it is fixed
-//   avgpool 2x2                          in the training script]
+// Inference for the CNN defined in examples/mnist_cnn.ts:
+//   conv 5x5 (1->6, relu, padding 2)
+//   avgpool 2x2
 //   conv 5x5 (6->16, relu)
 //   avgpool 2x2
 //   flatten 5x5x16 = 400
 //   fc 400->120 tanh | fc 120->84 tanh | fc 84->10 softmax
 // Fully-connected weights are stored as (input+1) x output matrices; the last
 // row is the bias. This mirrors the forward pass in src/layers/*.ts.
+//
+// Both weights file formats are accepted:
+//   new    - top-level "layers": per-layer type/params plus weights, matrices
+//            as {rows, cols, data} (written by the current NeuralNetwork.save)
+//   legacy - top-level "weights": bare layer objects, matrices as {arr}
 // ---------------------------------------------------------------------------
 
-const relu = (x) => (x > 0 ? x : 0);
-const tanhRow = (row) => row.map((x) => Math.tanh(x));
 function softmax(row) {
   const max = Math.max(...row);
   const exps = row.map((v) => Math.exp(v - max));
@@ -186,27 +189,45 @@ function softmax(row) {
   return exps.map((v) => v / sum);
 }
 
-function conv(inputChannels, kernels, bias, padding, activation) {
+const ACTIVATIONS = {
+  relu_1d: (x) => (x > 0 ? x : 0),
+  tanh_1d: (x) => Math.tanh(x),
+  sigmoid_1d: (x) => 1 / (1 + Math.exp(-x)),
+};
+// softmax is row-wise, not element-wise
+function applyActivation(id, row) {
+  if (id === "softmax_1d") return softmax(row);
+  return row.map(ACTIVATIONS[id]);
+}
+
+function conv(inputChannels, kernels, bias, params, activation, getArr) {
+  // 0 is the "use default" sentinel for stride and dilation (1 each); padding
+  // of 0 is the real value (no padding)
+  const padding = params.padding ?? 0;
+  const stride = params.stride || 1;
+  const dilation = params.dilation || 1;
   const inputRows = inputChannels[0].length;
   const inputCols = inputChannels[0][0].length;
-  const kernelRows = kernels[0][0].arr.length;
-  const kernelCols = kernels[0][0].arr[0].length;
-  const stride = 1;
-  const outRows = Math.floor((inputRows + 2 * padding - kernelRows) / stride) + 1;
-  const outCols = Math.floor((inputCols + 2 * padding - kernelCols) / stride) + 1;
+  const k0 = getArr(kernels[0][0]);
+  const kernelRows = k0.length;
+  const kernelCols = k0[0].length;
+  const effectiveRows = dilation * (kernelRows - 1) + 1;
+  const effectiveCols = dilation * (kernelCols - 1) + 1;
+  const outRows = Math.floor((inputRows + 2 * padding - effectiveRows) / stride) + 1;
+  const outCols = Math.floor((inputCols + 2 * padding - effectiveCols) / stride) + 1;
   const outChannels = [];
   for (let oc = 0; oc < kernels.length; oc++) {
     const raw = Array.from({ length: outRows }, () => new Array(outCols).fill(0));
     for (let ci = 0; ci < kernels[oc].length; ci++) {
-      const k = kernels[oc][ci].arr;
+      const k = getArr(kernels[oc][ci]);
       const inp = inputChannels[ci];
       for (let i = 0; i < outRows; i++)
         for (let j = 0; j < outCols; j++)
           for (let r = 0; r < kernelRows; r++) {
-            const in_r = i * stride - padding + r;
+            const in_r = i * stride - padding + r * dilation;
             if (in_r < 0 || in_r >= inputRows) continue;
             for (let c = 0; c < kernelCols; c++) {
-              const in_c = j * stride - padding + c;
+              const in_c = j * stride - padding + c * dilation;
               if (in_c >= 0 && in_c < inputCols) raw[i][j] += k[r][c] * inp[in_r][in_c];
             }
           }
@@ -216,19 +237,31 @@ function conv(inputChannels, kernels, bias, padding, activation) {
   return outChannels;
 }
 
-function avgPool(channels, size) {
-  const rows = channels[0].length;
-  const cols = channels[0][0].length;
-  const outRows = rows / size;
-  const outCols = cols / size;
+function pool(channels, { rows, cols, stride = 0 }, mode) {
+  // 0 means default: stride equals the kernel size (non-overlapping)
+  const strideRows = stride || rows;
+  const strideCols = stride || cols;
+  const inputRows = channels[0].length;
+  const inputCols = channels[0][0].length;
+  const outRows = Math.floor((inputRows - rows) / strideRows) + 1;
+  const outCols = Math.floor((inputCols - cols) / strideCols) + 1;
   return channels.map((ch) => {
     const out = [];
     for (let i = 0; i < outRows; i++) {
       const row = [];
       for (let j = 0; j < outCols; j++) {
-        let s = 0;
-        for (let r = 0; r < size; r++) for (let c = 0; c < size; c++) s += ch[i * size + r][j * size + c];
-        row.push(s / (size * size));
+        let v = 0;
+        if (mode === "max") {
+          let max = -Infinity;
+          for (let r = 0; r < rows; r++)
+            for (let c = 0; c < cols; c++) max = Math.max(max, ch[i * strideRows + r][j * strideCols + c]);
+          v = max;
+        } else {
+          let s = 0;
+          for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) s += ch[i * strideRows + r][j * strideCols + c];
+          v = s / (rows * cols);
+        }
+        row.push(v);
       }
       out.push(row);
     }
@@ -242,27 +275,64 @@ function flatten(channels) {
   return out;
 }
 
-function fc(x, weights, activation) {
-  const m = weights.arr;
+function fc(x, weights, activationId) {
+  const m = weights.data ?? weights.arr;
   const out = new Array(m[0].length);
   for (let j = 0; j < m[0].length; j++) {
     let s = m[x.length][j]; // last row is the bias
     for (let i = 0; i < x.length; i++) s += x[i] * m[i][j];
     out[j] = s;
   }
-  return activation(out);
+  return applyActivation(activationId, out);
 }
 
-function forward(model, grid28x28) {
+// forward pass over the new format; layer order and params come from the file
+function forwardNew(layers, grid28x28) {
+  const getArr = (m) => m.data;
+  let channels = [grid28x28];
+  let row = null;
+  const convs = [];
+  const pools = [];
+  const fcs = [];
+  for (const layer of layers) {
+    if (layer.type === "ConvolutionalLayer") {
+      channels = conv(channels, layer.kernels, layer.bias, layer.params, ACTIVATIONS[layer.activation], getArr);
+      convs.push(channels);
+    } else if (layer.type === "MaxPoolingLayer" || layer.type === "AveragePoolingLayer") {
+      channels = pool(channels, layer.params, layer.type === "MaxPoolingLayer" ? "max" : "avg");
+      pools.push(channels);
+    } else if (layer.type === "FlattenLayer") {
+      row = flatten(channels);
+      channels = null;
+    } else if (layer.type === "FullyConnectedLayer") {
+      row = fc(row, layer.weights, layer.activation);
+      fcs.push(row);
+    } else throw new Error(`predict.html does not implement layer type ${layer.type}`);
+  }
+  return {
+    conv1: convs[0] ?? null,
+    pool1: pools[0] ?? null,
+    conv2: convs[1] ?? null,
+    pool2: pools[1] ?? null,
+    fc1: fcs[0] ?? null,
+    fc2: fcs[1] ?? null,
+    probs: row,
+  };
+}
+
+// forward pass over the legacy format; padding is fixed here because the old
+// JSON did not record it
+function forwardOld(model, grid28x28) {
   const [l0, l1, l2, l3, l4, l5, l6, l7] = model;
-  const conv1 = conv([grid28x28], l0.kernels, l0.bias, 2, relu); // 6 channels, 28x28
-  const pool1 = avgPool(conv1, l1.rows); // 6 channels, 14x14
-  const conv2 = conv(pool1, l2.kernels, l2.bias, 0, relu); // 16 channels, 10x10
-  const pool2 = avgPool(conv2, l3.rows); // 16 channels, 5x5
+  const getArr = (m) => m.arr;
+  const conv1 = conv([grid28x28], l0.kernels, l0.bias, { padding: 2 }, ACTIVATIONS.relu_1d, getArr); // 6 channels, 28x28
+  const pool1 = pool(conv1, { rows: l1.rows, cols: l1.cols, stride: 0 }, "avg"); // 6 channels, 14x14
+  const conv2 = conv(pool1, l2.kernels, l2.bias, { padding: 0 }, ACTIVATIONS.relu_1d, getArr); // 16 channels, 10x10
+  const pool2 = pool(conv2, { rows: l3.rows, cols: l3.cols, stride: 0 }, "avg"); // 16 channels, 5x5
   let x = flatten(pool2); // l4 is rows/cols/channels metadata only
-  const fc1 = fc(x, l5.weights, tanhRow); // 120
-  const fc2 = fc(fc1, l6.weights, tanhRow); // 84
-  const probs = fc(fc2, l7.weights, softmax); // 10
+  const fc1 = fc(x, l5.weights, "tanh_1d"); // 120
+  const fc2 = fc(fc1, l6.weights, "tanh_1d"); // 84
+  const probs = fc(fc2, l7.weights, "softmax_1d"); // 10
   return { conv1, pool1, conv2, pool2, fc1, fc2, probs };
 }
 
@@ -501,7 +571,7 @@ function runPredict() {
   if (!grid.some((row) => row.some((v) => v > 0.02))) return;
 
   const t0 = performance.now();
-  const result = forward(model, grid);
+  const result = model.kind === "new" ? forwardNew(model.layers, grid) : forwardOld(model.weights, grid);
   lastResult = result;
   const probs = result.probs;
   const ms = (performance.now() - t0).toFixed(1);
@@ -535,9 +605,33 @@ document.getElementById("predict-btn").addEventListener("click", runPredict);
 // Load weights: try fetching first (works when served over http), fall back
 // to a file picker (works when opened directly via file://).
 async function loadModel(json) {
-  model = json.weights;
-  if (model.length !== 8 || model[0].kernels.length !== 6 || model[2].kernels.length !== 16)
-    throw new Error("weights file does not match the expected 8-layer CNN");
+  const isPool = (t) => t === "MaxPoolingLayer" || t === "AveragePoolingLayer";
+  const expected = [
+    "ConvolutionalLayer",
+    null, // max or average pooling
+    "ConvolutionalLayer",
+    null, // max or average pooling
+    "FlattenLayer",
+    "FullyConnectedLayer",
+    "FullyConnectedLayer",
+    "FullyConnectedLayer",
+  ];
+  if (Array.isArray(json.layers)) {
+    model = { kind: "new", layers: json.layers };
+    const layers = json.layers;
+    const matches =
+      layers.length === expected.length &&
+      expected.every((t, i) => (t == null ? isPool(layers[i].type) : layers[i].type === t)) &&
+      layers[0].params.output_channels === 6 &&
+      layers[2].params.output_channels === 16;
+    if (!matches) throw new Error("weights file does not match the expected 8-layer CNN");
+  } else if (Array.isArray(json.weights)) {
+    model = { kind: "old", weights: json.weights };
+    if (model.weights.length !== 8 || model.weights[0].kernels.length !== 6 || model.weights[2].kernels.length !== 16)
+      throw new Error("weights file does not match the expected 8-layer CNN");
+  } else {
+    throw new Error("weights file has neither layers nor weights");
+  }
   setStatus("Weights loaded. Draw a digit to predict.");
 }
 

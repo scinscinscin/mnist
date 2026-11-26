@@ -43,3 +43,18 @@ export const softmax: Activation1D = {
   },
   backward: () => 1,
 };
+
+// id -> activation, used to restore the activation functions of layers loaded
+// from a weights file (only the id is saved, the closures are not)
+export const activations: Record<string, Activation1D> = {
+  [sigmoid.id]: sigmoid,
+  [tanh.id]: tanh,
+  [relu.id]: relu,
+  [softmax.id]: softmax,
+};
+
+export function get_activation(id: string): Activation1D {
+  const activation = activations[id];
+  if (activation == null) throw new Error(`Unknown activation "${id}"`);
+  return activation;
+}

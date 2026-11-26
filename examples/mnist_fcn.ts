@@ -28,4 +28,4 @@ nn.add_layer(new FullyConnectedLayer(784, 64, sigmoid, seed))
 nn.describe({ rows: 1, columns: 784 });
 
 const config: TrainingConfig = { max_epochs, batch_size, learning_rate, best_weights: "weights_fcn_best.json" };
-nn.train(shuffled_training, config).save("weights_fcn.json");
+nn.train(shuffled_training, config).save("weights_fcn.json", { best: true });

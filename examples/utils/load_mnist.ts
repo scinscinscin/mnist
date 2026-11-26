@@ -23,10 +23,13 @@ export function load_mnist(path = "./datasets/mnist/mnist_train.csv"): Sample[] 
   return samples;
 }
 
-export function load_mnist_square(path = "./datasets/mnist/mnist_train.csv"): Sample[] {
+export function load_mnist_square(path = "./datasets/mnist/mnist_train.csv", dim = 28): Sample[] {
+  if (dim % 28 !== 0) throw new Error(`dim must be a multiple of 28, got ${dim}`);
+
   const raw = fs.readFileSync(path, "utf8");
   const lines = raw.split(/\r?\n/);
 
+  const scale = dim / 28;
   const samples: Sample[] = [];
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -35,7 +38,11 @@ export function load_mnist_square(path = "./datasets/mnist/mnist_train.csv"): Sa
     if (parts.length !== 785) throw new Error(`expected 785 numbers per line, got ${parts.length}`);
 
     const pixels = parts.slice(1).map((p) => Number(p) / 255);
-    const input = Matrix.from_existing(Array.from({ length: 28 }, (_, i) => pixels.slice(i * 28, (i + 1) * 28)));
+    const input = Matrix.from_existing(
+      Array.from({ length: dim }, (_, i) =>
+        Array.from({ length: dim }, (_, j) => pixels[Math.floor(i / scale) * 28 + Math.floor(j / scale)]),
+      ),
+    );
     const label = Matrix.init(1, 10);
     label.arr[0][Number(parts[0])] = 1;
 

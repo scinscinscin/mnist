@@ -1,10 +1,20 @@
-import { Activation1D } from "../activations";
-import { Matrix } from "../matrix";
-import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor2D, Tensor3D } from "../network";
+import { Activation1D, get_activation } from "../activations";
+import { Matrix, MatrixSerialized } from "../matrix";
+import {
+  Description,
+  Layer,
+  LayerPropogationOutput,
+  Patch,
+  Tensor,
+  Tensor2D,
+  Tensor3D,
+  register_layer,
+} from "../network";
 import type { Optimizer } from "../loss/adamw";
-import { Seed } from "../utils/rng";
+import { Seed, create_seed } from "../utils/rng";
 
 export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnectedLayerSerialized> {
+  readonly type = "SequentialFullyConnectedLayer";
   matrix: Matrix;
   activation: Activation1D;
 
@@ -110,8 +120,12 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
     return { new_error, patch: new SequentialFullyConnectedLayerPatch(updates) };
   }
 
+  get_params() {
+    return { input: this.input, output: this.output };
+  }
+
   to_json(): SequentialFullyConnectedLayerSerialized {
-    return { weights: this.matrix, activation: this.activation.id };
+    return { weights: this.matrix.to_json(), activation: this.activation.id };
   }
 
   describe(c: Description) {
@@ -157,6 +171,17 @@ export class SequentialFullyConnectedLayerPatch extends Patch {
 }
 
 export interface SequentialFullyConnectedLayerSerialized {
-  weights: Matrix;
+  weights: MatrixSerialized;
   activation: string;
 }
+
+register_layer("SequentialFullyConnectedLayer", (data) => {
+  const layer = new SequentialFullyConnectedLayer(
+    data.params.input,
+    data.params.output,
+    get_activation(data.activation),
+    create_seed(0),
+  );
+  layer.matrix = Matrix.from_existing(data.weights.data);
+  return layer;
+});

@@ -107,7 +107,13 @@ export class Matrix {
     return this.arr.map((row) => row.map((x) => x.toFixed(3)).join(" ")).join("\n");
   }
 
-  to_json() {
+  to_json(): MatrixSerialized {
     return { rows: this.rows, cols: this.cols, data: this.arr };
   }
+}
+
+export interface MatrixSerialized {
+  rows: number;
+  cols: number;
+  data: number[][];
 }

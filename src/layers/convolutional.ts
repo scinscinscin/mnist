@@ -1,16 +1,27 @@
-import { Activation1D } from "../activations";
-import { Matrix } from "../matrix";
-import { Description, Layer, LayerPropogationOutput, NoopPatch, Patch, Tensor, Tensor2D, Tensor3D } from "../network";
+import { Activation1D, get_activation } from "../activations";
+import { Matrix, MatrixSerialized } from "../matrix";
+import {
+  Description,
+  Layer,
+  LayerPropogationOutput,
+  NoopPatch,
+  Patch,
+  Tensor,
+  Tensor2D,
+  Tensor3D,
+  register_layer,
+} from "../network";
 import type { Optimizer } from "../loss/adamw";
-import { Seed } from "../utils/rng";
+import { Seed, create_seed } from "../utils/rng";
 
 interface ConvolutionalLayerSerialized {
-  kernels: Matrix[][];
+  kernels: MatrixSerialized[][];
   bias: number[];
   activation: string;
 }
 
 export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
+  readonly type = "ConvolutionalLayer";
   kernels: Matrix[][];
   bias: number[];
 
@@ -186,8 +197,26 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
     };
   }
 
+  get_params() {
+    const { rows, cols } = this.kernels[0][0];
+    const { padding = 0, stride = 0, dilation = 0 } = this.options ?? {};
+    return {
+      rows,
+      cols,
+      input_channels: this.kernels[0].length,
+      output_channels: this.kernels.length,
+      padding,
+      stride,
+      dilation,
+    };
+  }
+
   to_json(): ConvolutionalLayerSerialized {
-    return { kernels: this.kernels, bias: this.bias, activation: this.activation.id };
+    return {
+      kernels: this.kernels.map((kernel) => kernel.map((k) => k.to_json())),
+      bias: this.bias,
+      activation: this.activation.id,
+    };
   }
 
   describe(c: Description) {
@@ -259,6 +288,7 @@ interface MaxPoolingLayerSerialized {
 }
 
 export class MaxPoolingLayer extends Layer<MaxPoolingLayerSerialized> {
+  readonly type = "MaxPoolingLayer";
   rows: number;
   cols: number;
   stride: number;
@@ -360,6 +390,10 @@ export class MaxPoolingLayer extends Layer<MaxPoolingLayerSerialized> {
     return { new_error: new Tensor3D(new_error), patch: new NoopPatch() };
   }
 
+  get_params() {
+    return { rows: this.rows, cols: this.cols, stride: this.stride };
+  }
+
   to_json(): MaxPoolingLayerSerialized {
     return { rows: this.rows, cols: this.cols, stride: this.stride };
   }
@@ -401,6 +435,7 @@ interface AveragePoolingLayerSerialized {
 }
 
 export class AveragePoolingLayer extends Layer<AveragePoolingLayerSerialized> {
+  readonly type = "AveragePoolingLayer";
   rows: number;
   cols: number;
   stride: number;
@@ -480,6 +515,10 @@ export class AveragePoolingLayer extends Layer<AveragePoolingLayerSerialized> {
     return { new_error: new Tensor3D(new_error), patch: new NoopPatch() };
   }
 
+  get_params() {
+    return { rows: this.rows, cols: this.cols, stride: this.stride };
+  }
+
   to_json(): AveragePoolingLayerSerialized {
     return { rows: this.rows, cols: this.cols, stride: this.stride };
   }
@@ -528,6 +567,8 @@ export class FlattenLayerLayerOutput extends LayerPropogationOutput {
 }
 
 export class FlattenLayer extends Layer<FlattenLayerLayerSerialized> {
+  readonly type = "FlattenLayer";
+
   constructor(
     public readonly rows: number,
     public readonly cols: number,
@@ -579,6 +620,10 @@ export class FlattenLayer extends Layer<FlattenLayerLayerSerialized> {
   // no parameters to update
   accept() {}
 
+  get_params() {
+    return { rows: this.rows, cols: this.cols, channels: this.channels };
+  }
+
   to_json() {
     return { rows: this.rows, cols: this.cols, channels: this.channels };
   }
@@ -600,3 +645,26 @@ export class FlattenLayer extends Layer<FlattenLayerLayerSerialized> {
     };
   }
 }
+
+register_layer("ConvolutionalLayer", (data) => {
+  const { rows, cols, input_channels, output_channels, padding, stride, dilation } = data.params;
+  const layer = new ConvolutionalLayer(
+    { rows, cols, input_channels, output_channels },
+    get_activation(data.activation),
+    create_seed(0),
+    { padding, stride, dilation },
+  );
+  layer.kernels = data.kernels.map(
+    (channel_kernels: MatrixSerialized[]) => channel_kernels.map((k) => Matrix.from_existing(k.data)),
+  );
+  layer.bias = data.bias;
+  return layer;
+});
+
+register_layer("MaxPoolingLayer", (data) => new MaxPoolingLayer(data.params));
+
+register_layer("AveragePoolingLayer", (data) => new AveragePoolingLayer(data.params));
+
+register_layer("FlattenLayer", (data) =>
+  new FlattenLayer(data.params.rows, data.params.cols, data.params.channels),
+);

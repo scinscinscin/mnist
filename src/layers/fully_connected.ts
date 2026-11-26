@@ -1,10 +1,11 @@
-import { Activation1D } from "../activations";
-import { Matrix } from "../matrix";
-import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor2D } from "../network";
+import { Activation1D, get_activation } from "../activations";
+import { Matrix, MatrixSerialized } from "../matrix";
+import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor2D, register_layer } from "../network";
 import type { Optimizer } from "../loss/adamw";
-import { Seed } from "../utils/rng";
+import { Seed, create_seed } from "../utils/rng";
 
 export class FullyConnectedLayer extends Layer<FullyConnectedLayerSerialized> {
+  readonly type = "FullyConnectedLayer";
   matrix: Matrix;
   activation: Activation1D;
 
@@ -75,8 +76,12 @@ export class FullyConnectedLayer extends Layer<FullyConnectedLayerSerialized> {
     return { new_error: new Tensor2D(new_error), patch: new FullyConnectedLayerPatch(updates) };
   }
 
+  get_params() {
+    return { input: this.input, output: this.output };
+  }
+
   to_json(): FullyConnectedLayerSerialized {
-    return { weights: this.matrix, activation: this.activation.id };
+    return { weights: this.matrix.to_json(), activation: this.activation.id };
   }
 
   describe(c: Description) {
@@ -121,6 +126,17 @@ export class FullyConnectedLayerPatch extends Patch {
 }
 
 export interface FullyConnectedLayerSerialized {
-  weights: Matrix;
+  weights: MatrixSerialized;
   activation: string;
 }
+
+register_layer("FullyConnectedLayer", (data) => {
+  const layer = new FullyConnectedLayer(
+    data.params.input,
+    data.params.output,
+    get_activation(data.activation),
+    create_seed(0),
+  );
+  layer.matrix = Matrix.from_existing(data.weights.data);
+  return layer;
+});

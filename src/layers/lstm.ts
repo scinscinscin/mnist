@@ -1,8 +1,8 @@
 import { sigmoid, tanh } from "../activations";
-import { Matrix } from "../matrix";
-import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor3D } from "../network";
+import { Matrix, MatrixSerialized } from "../matrix";
+import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor3D, register_layer } from "../network";
 import type { Optimizer } from "../loss/adamw";
-import { Seed } from "../utils/rng";
+import { Seed, create_seed } from "../utils/rng";
 
 // An LSTM processes a whole sequence in one forward pass (backpropagation
 // through time in get_updates), so the network's per-sample training loop
@@ -15,6 +15,7 @@ import { Seed } from "../utils/rng";
 // so a gate's pre-activation is a single matmul of the shared row
 // [x_t, h_{t-1}, 1] against its own matrix.
 export class LSTMLayer extends Layer<LSTMLayerSerialized> {
+  readonly type = "LSTMLayer";
   input_gate_weights: Matrix;
   forget_gate_weights: Matrix;
   candidate_gate_weights: Matrix;
@@ -321,14 +322,16 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
     return gradient;
   }
 
+  get_params() {
+    return { input_size: this.input_size, hidden_size: this.hidden_size };
+  }
+
   to_json(): LSTMLayerSerialized {
     return {
-      input_gate_weights: this.input_gate_weights,
-      forget_gate_weights: this.forget_gate_weights,
-      candidate_gate_weights: this.candidate_gate_weights,
-      output_gate_weights: this.output_gate_weights,
-      input_size: this.input_size,
-      hidden_size: this.hidden_size,
+      input_gate_weights: this.input_gate_weights.to_json(),
+      forget_gate_weights: this.forget_gate_weights.to_json(),
+      candidate_gate_weights: this.candidate_gate_weights.to_json(),
+      output_gate_weights: this.output_gate_weights.to_json(),
     };
   }
 
@@ -393,10 +396,24 @@ export class LSTMLayerPatch extends Patch {
 }
 
 export interface LSTMLayerSerialized {
-  input_gate_weights: Matrix;
-  forget_gate_weights: Matrix;
-  candidate_gate_weights: Matrix;
-  output_gate_weights: Matrix;
-  input_size: number;
-  hidden_size: number;
+  input_gate_weights: MatrixSerialized;
+  forget_gate_weights: MatrixSerialized;
+  candidate_gate_weights: MatrixSerialized;
+  output_gate_weights: MatrixSerialized;
 }
+
+// Rebuild an LSTMLayer from its serialized gate weights; the input and hidden
+// sizes are derived from the gate weight shape
+// (input_size + hidden_size + 1) x hidden_size
+export function lstm_layer_from_serialized(weights: LSTMLayerSerialized): LSTMLayer {
+  const hidden_size = weights.input_gate_weights.cols;
+  const input_size = weights.input_gate_weights.rows - hidden_size - 1;
+  const layer = new LSTMLayer(input_size, hidden_size, create_seed(0));
+  layer.input_gate_weights = Matrix.from_existing(weights.input_gate_weights.data);
+  layer.forget_gate_weights = Matrix.from_existing(weights.forget_gate_weights.data);
+  layer.candidate_gate_weights = Matrix.from_existing(weights.candidate_gate_weights.data);
+  layer.output_gate_weights = Matrix.from_existing(weights.output_gate_weights.data);
+  return layer;
+}
+
+register_layer("LSTMLayer", (data) => lstm_layer_from_serialized(data));

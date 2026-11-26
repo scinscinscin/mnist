@@ -35,4 +35,4 @@ const batch_size = 32;
 const max_epochs = 100;
 
 const config: TrainingConfig = { max_epochs, batch_size, learning_rate, best_weights: "weights_cnn_best.json" };
-nn.train(shuffled_training, config).save("weights_cnn.json");
+nn.train(shuffled_training, config).save("weights_cnn.json", { best: true });

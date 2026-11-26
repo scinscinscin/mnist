@@ -29,11 +29,22 @@ export type TrainingConfig = {
   best_weights?: string;
 };
 
+export type SerializedLayer = {
+  type: string;
+  params: { [key: string]: any };
+  [key: string]: any;
+};
+
+type LayerFactory = (data: any) => Layer;
+const layer_factories = new Map<string, LayerFactory>();
+export function register_layer(type: string, factory: LayerFactory) {
+  layer_factories.set(type, factory);
+}
+
 export class NeuralNetwork {
   constructor(private readonly loss_fn: Benchmarker) {}
 
   layers: Layer[] = [];
-  private background_writes = new Map<string, Promise<void>>();
 
   add_layer(layer: Layer) {
     this.layers.push(layer);
@@ -69,10 +80,51 @@ export class NeuralNetwork {
     return layer_updates;
   }
 
-  save(file: string) {
-    const c = this.layers.map((c) => c.to_json());
-    const o = { weights: c };
+  write(file: string) {
+    const layers = this.layers.map(
+      (layer): SerializedLayer => ({ type: layer.type, params: layer.get_params(), ...layer.to_json() }),
+    );
+
+    const o = { version: 1, layers };
     fs.writeFileSync(file, JSON.stringify(o));
+  }
+
+  save(file: string, config: { best: boolean }) {
+    if (config.best == false) return this.write(file);
+    else if (this.trained_best_weights != null) {
+      console.log(`Saving highest accuracy weights ${this.trained_best_weights.acc.toFixed(1)}%... `);
+      return fs.copyFileSync(this.trained_best_weights.file, file);
+    }
+
+    // Network was not trained since being instantiated
+    console.log("Network not benchmarked, saving present weights");
+    return this.write(file);
+  }
+
+  // Rebuild a network from a weights file written by save. The loss function
+  // is not part of the file (it owns the benchmark data), so it is passed in.
+  static load(file: string, loss_fn: Benchmarker): NeuralNetwork {
+    if (typeof require === "function") {
+      require("./layers/convolutional");
+      require("./layers/fully_connected");
+      require("./layers/sequential");
+      require("./layers/lstm");
+      require("./layers/gru");
+      require("./layers/bilstm");
+    }
+
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    const layers = raw?.layers;
+    if (layers == null || Array.isArray(layers) == false) throw new Error(`${file} is not a valid weights file`);
+
+    const nn = new NeuralNetwork(loss_fn);
+    for (const data of layers as SerializedLayer[]) {
+      const factory = layer_factories.get(data.type);
+      if (factory == null) throw new Error(`No layer factory registered for type "${data.type}"; import its module`);
+      nn.layers.push(factory(data));
+    }
+
+    return nn;
   }
 
   describe(c: Description) {
@@ -141,6 +193,7 @@ export class NeuralNetwork {
     return ret;
   }
 
+  trained_best_weights: { file: string; acc: number } | null = null;
   train(samples: Sample[], config?: TrainingConfig) {
     const max_epochs = config?.max_epochs ?? 100;
     const benchmark_every = config?.benchmark_every ?? 10;
@@ -158,7 +211,8 @@ export class NeuralNetwork {
 
         if (best_weights != null && figures > best_pct) {
           best_pct = figures;
-          this.save(best_weights);
+          this.write(best_weights);
+          this.trained_best_weights = { file: best_weights, acc: figures };
           console.log(`Best weights (accuracy ${figures.toFixed(1)}% at epoch ${i}) saved to ${best_weights}`);
         }
       }
@@ -177,6 +231,11 @@ export abstract class Benchmarker {
 export type Description = { rows: number; columns: number; channels?: number };
 
 export abstract class Layer<JSONFormat = any> {
+  abstract readonly type: string;
+
+  // constructor parameters needed to rebuild the layer from a weights file
+  abstract get_params(): { [key: string]: any };
+
   abstract forward(input: Tensor): LayerPropogationOutput;
   abstract get_updates(tensor: Tensor, activations: LayerPropogationOutput): { new_error: Tensor; patch: Patch };
   abstract update(patch: Patch): void;
