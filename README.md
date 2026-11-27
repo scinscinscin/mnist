@@ -63,6 +63,7 @@ nn.train(shuffled_training, { max_epochs, batch_size, learning_rate, best_weight
  - `MaxPoolingLayer` and `AveragePoolingLayer` - accepts and returns a 3D matrix, downscaling each channel
  - `FlattenLayer` - accepts a 3D matrix and returns a 1D matrix of the concatenated rows and channels
  - `LSTMLayer` - accepts and returns a 3D matrix where each channel is one time step (a `1 x input_size` row). It runs the recurrence over the whole sequence and backpropagates through time
+ - `BahdanauAttentionPoolingLayer` - accepts and returns a 3D matrix where each channel is one time step. Each step is scored independently with a Bahdanau (additive) score, the scores are softmaxed over the sequence, and the resulting attention-pooled context (a weighted sum of the hidden states) is broadcast to every step, so the output keeps the input's dimensions and fits between an `LSTMLayer` and a task head for sequence-level tasks. Its hyperparameter is the number of attention units
 
 Each layer is implemneted as a class that implements methods specific to the layer, like their forward and backward pass calculations. 
 

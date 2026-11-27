@@ -104,13 +104,24 @@ export class NeuralNetwork {
   // Rebuild a network from a weights file written by save. The loss function
   // is not part of the file (it owns the benchmark data), so it is passed in.
   static load(file: string, loss_fn: Benchmarker): NeuralNetwork {
+    // Each layer module self-registers its factory on import. In a CommonJS
+    // environment (tsx) we require them here so a weights file can be loaded
+    // without the caller importing every layer; in environments where require
+    // cannot resolve them (ESM bundlers, test runners) the caller is expected
+    // to have imported the layers it uses directly. A missing factory still
+    // fails later with an explicit "import its module" error.
     if (typeof require === "function") {
-      require("./layers/convolutional");
-      require("./layers/fully_connected");
-      require("./layers/sequential");
-      require("./layers/lstm");
-      require("./layers/gru");
-      require("./layers/bilstm");
+      for (const m of [
+        "./layers/convolutional",
+        "./layers/fully_connected",
+        "./layers/sequential",
+        "./layers/lstm",
+        "./layers/gru",
+        "./layers/bilstm",
+        "./layers/attention/self_attention",
+      ]) {
+        require(m);
+      }
     }
 
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));

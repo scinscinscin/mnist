@@ -1,11 +1,12 @@
 import { softmax } from "../src/activations";
 import { create_seed } from "../src/utils/rng";
 import { LSTMLayer } from "../src/layers/lstm";
-import { NeuralNetwork } from "../src/network";
+import { NeuralNetwork, TrainingConfig } from "../src/network";
 import { SequentialFullyConnectedLayer } from "../src/layers/sequential";
 import { ClassificationCrossEntropy2D } from "../src/loss/classification_2d";
 import { AdamW } from "../src/loss/adamw";
 import { load_pos_dataset, parse_options } from "./common";
+import { SelfAttentionLayer } from "../src/layers/attention/self_attention";
 
 const seed = create_seed(33);
 const { opts } = parse_options(process.argv.slice(2));
@@ -18,19 +19,22 @@ async function main() {
   });
 
   const HIDDEN_SIZE = 128;
+  const ATTENTION_HEADS = 4;
   const benchmark = new ClassificationCrossEntropy2D(testing, tags.length, 5);
   const lstm = new NeuralNetwork(benchmark)
     .add_layer(new LSTMLayer(embedding_size, HIDDEN_SIZE, seed))
+    .add_layer(new SelfAttentionLayer(HIDDEN_SIZE, HIDDEN_SIZE / ATTENTION_HEADS, ATTENTION_HEADS, seed))
     .add_layer(new SequentialFullyConnectedLayer(HIDDEN_SIZE, tags.length, softmax, seed));
 
   const EXAMPLE_WORD_COUNT = 15;
   lstm.describe({ rows: 1, columns: embedding_size, channels: EXAMPLE_WORD_COUNT });
 
+  const max_epochs = opts.max_epochs;
   const learning_rate = new AdamW();
   const batch_size = 32;
   const best_weights = "weights_pos_lstm_best.json";
 
-  const config = { max_epochs: opts.max_epochs, batch_size, learning_rate, best_weights };
+  const config: TrainingConfig = { max_epochs, batch_size, learning_rate, best_weights, benchmark_every: 1 };
   lstm.train(training, config).save("weights_pos_lstm.json", { best: true });
 
   console.log("\nFinal network accuracy");
