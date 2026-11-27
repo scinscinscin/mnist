@@ -5,7 +5,7 @@ import { NeuralNetwork, TrainingConfig } from "../src/network";
 import { SequentialFullyConnectedLayer } from "../src/layers/sequential";
 import { ClassificationCrossEntropy2D } from "../src/loss/classification_2d";
 import { AdamW } from "../src/loss/adamw";
-import { load_pos_dataset, parse_options } from "./common";
+import { load_pos_dataset, parse_options, to_base_config } from "./common";
 import { SelfAttentionLayer } from "../src/layers/attention/self_attention";
 
 const seed = create_seed(33);
@@ -29,13 +29,12 @@ async function main() {
   const EXAMPLE_WORD_COUNT = 15;
   lstm.describe({ rows: 1, columns: embedding_size, channels: EXAMPLE_WORD_COUNT });
 
-  const max_epochs = opts.max_epochs;
   const learning_rate = new AdamW();
-  const batch_size = 32;
   const best_weights = "weights_pos_lstm_best.json";
+  const config: TrainingConfig = { ...to_base_config(opts), learning_rate, best_weights };
 
-  const config: TrainingConfig = { max_epochs, batch_size, learning_rate, best_weights, benchmark_every: 1 };
-  lstm.train(training, config).save("weights_pos_lstm.json", { best: true });
+  await lstm.train(training, config);
+  lstm.save("weights_pos_lstm.json", { best: true });
 
   console.log("\nFinal network accuracy");
   benchmark.benchmark(lstm);

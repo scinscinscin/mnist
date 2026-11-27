@@ -26,9 +26,9 @@ export class ClassificationCrossEntropy2D extends Benchmarker {
 
     let loss = 0;
     for (let i = 0; i < pred.matrix.length; i++) {
-      const f = pred.matrix[i];
-      const l = label.matrix[i];
-      for (let k = 0; k < f.arr[0].length; k++) if (l.arr[0][k] === 1) loss -= Math.log(f.arr[0][k]);
+      const f_row = pred.matrix[i].row(0);
+      const l_row = label.matrix[i].row(0);
+      for (let k = 0; k < pred.matrix[i].cols; k++) if (l_row[k] === 1) loss -= Math.log(f_row[k]);
     }
     return loss;
   }
@@ -47,9 +47,10 @@ export class ClassificationCrossEntropy2D extends Benchmarker {
       const labels = (sample.label as Tensor3D).matrix;
 
       for (let i = 0; i < output.length; i++) {
-        const row = output[i].arr[0];
+        // plain number[] copies: the top-k logic below relies on number[] sort
+        const row = Array.from(output[i].row(0));
         const predicted = row.indexOf(Math.max(...row));
-        const true_label = labels[i].arr[0].indexOf(1);
+        const true_label = Array.from(labels[i].row(0)).indexOf(1);
 
         total_per_label[true_label]++;
         predicted_per_label[predicted]++;

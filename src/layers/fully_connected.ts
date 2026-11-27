@@ -29,7 +29,7 @@ export class FullyConnectedLayer extends Layer<FullyConnectedLayerSerialized> {
 
     const input_with_bias = input.matrix.append_column(1);
     const raw = input_with_bias.multiply(this.matrix);
-    const output = Matrix.from_existing([this.activation.forward(raw.arr[0])]);
+    const output = Matrix.from_existing([this.activation.forward(raw.row(0))]);
     return new FullyConnectedLayerOutput(raw, output, input_with_bias);
   }
 
@@ -44,32 +44,51 @@ export class FullyConnectedLayer extends Layer<FullyConnectedLayerSerialized> {
     this.matrix = weights;
   }
 
+  accept_inplace(optimizer: Optimizer, changes: Patch) {
+    if (changes instanceof FullyConnectedLayerPatch == false) throw new Error("Incorrect class");
+    optimizer.step_pairs_inplace(this, [[this.matrix, changes.updates]]);
+  }
+
+  make_patch(gradients: Matrix[]) {
+    return new FullyConnectedLayerPatch(gradients[0]);
+  }
+
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
     if (error instanceof Tensor2D == false || propogation_output instanceof FullyConnectedLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
 
     const { iwb, raw } = propogation_output;
 
-    const updates = Matrix.init(this.matrix.rows, this.matrix.cols);
-    const new_error = Matrix.init(1, this.matrix.rows - 1);
+    const rows = this.matrix.rows;
+    const cols = this.matrix.cols;
+    const raw_row = raw.row(0);
+    const err_row = error.matrix.row(0);
+    const iwb_row = iwb.row(0);
+    const W = this.matrix;
 
-    for (let i = 0; i < this.matrix.rows; i++) {
-      for (let j = 0; j < this.matrix.cols; j++) {
-        // Compute common factor dA/dZ * dC/dA used in both weight and loss adjustment
-        const common = this.activation.backward(raw.arr[0][j]) * error.matrix.arr[0][j];
+    // common[j] = dA/dZ * dC/dA depends only on the output unit j (not the input
+    // unit i), so compute it once per column and reuse it across every row. This
+    // also avoids re-evaluating the activation derivative inside the inner loop.
+    const common = new Array(cols);
+    for (let j = 0; j < cols; j++) common[j] = this.activation.backward(raw_row[j]) * err_row[j];
 
-        /**
-         * dC/dW = dZ / dW * dA/dZ * dC / dA
-         * upd = activation from previous layer * derivative(raw_activation) * error
-         */
-        updates.arr[i][j] = iwb.arr[0][i] * common;
+    const updates = Matrix.init(rows, cols);
+    const new_error = Matrix.init(1, rows - 1);
 
-        /**
-         * No need to compute for the final row because they correspond to biases
-         * dC/dA(L-1) = dZ / dA(L-1) * dA/dZ * dC / dA
-         * upd = previous layer weight * derivative(raw_activation) * error
-         */
-        if (i < this.matrix.rows - 1) new_error.arr[0][i] += this.matrix.arr[i][j] * common;
+    for (let i = 0; i < rows; i++) {
+      const urow = updates.row(i);
+      const iwi = iwb_row[i];
+      // dC/dW = dZ / dW * dA/dZ * dC / dA
+      // upd = activation from previous layer * derivative(raw_activation) * error
+      for (let j = 0; j < cols; j++) urow[j] = iwi * common[j];
+
+      // No need to compute for the final row because they correspond to biases
+      // dC/dA(L-1) = dZ / dA(L-1) * dA/dZ * dC / dA
+      if (i < rows - 1) {
+        const wrow = W.row(i);
+        let s = 0;
+        for (let j = 0; j < cols; j++) s += wrow[j] * common[j];
+        new_error.set(0, i, s);
       }
     }
 
@@ -78,6 +97,19 @@ export class FullyConnectedLayer extends Layer<FullyConnectedLayerSerialized> {
 
   get_params() {
     return { input: this.input, output: this.output };
+  }
+
+  param_matrices(): Matrix[] {
+    return [this.matrix];
+  }
+
+  set_param_matrices(ms: Matrix[]) {
+    this.matrix = ms[0];
+  }
+
+  accumulate_gradients(patch: Patch, accum: Matrix[]) {
+    if (patch instanceof FullyConnectedLayerPatch == false) throw new Error("Not FullyConnectedLayerPatch");
+    accum[0].add_into(patch.updates);
   }
 
   to_json(): FullyConnectedLayerSerialized {
@@ -118,6 +150,11 @@ export class FullyConnectedLayerPatch extends Patch {
   add(p: Patch): Patch {
     if (p instanceof FullyConnectedLayerPatch == false) throw new Error("Not FullyConnectedLayerPatch");
     return new FullyConnectedLayerPatch(this.updates.add(p.updates));
+  }
+
+  add_into(p: Patch) {
+    if (p instanceof FullyConnectedLayerPatch == false) throw new Error("Not FullyConnectedLayerPatch");
+    this.updates.add_into(p.updates);
   }
 
   scale(c: number) {

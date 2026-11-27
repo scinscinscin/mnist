@@ -33,7 +33,7 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
 
   forward(input: Tensor): LayerPropogationOutput {
     if (input instanceof Tensor3D == false) throw new Error("Input not suitable for SequentialFullyConnectedLayer.");
-    let rows: number[][] = input.matrix.map((step) => step.arr[0]);
+    let rows: Float64Array[] = input.matrix.map((step) => step.row(0));
 
     const { raw, output, iwb } = this.compute_steps(rows);
     return new SequentialFullyConnectedLayerOutput(raw, output, iwb);
@@ -41,7 +41,7 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
 
   // For each input row [x, 1] compute its raw projection, its activated output,
   // and the bias-augmented input. Shared across every time step.
-  private compute_steps(rows: number[][]) {
+  private compute_steps(rows: Float64Array[]) {
     const raw = [] as Matrix[];
     const output = [] as Matrix[];
     const iwb = [] as Matrix[];
@@ -49,7 +49,7 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
     for (const row of rows) {
       const input_with_bias = Matrix.from_existing([[...row, 1]]);
       const raw_step = input_with_bias.multiply(this.matrix);
-      const output_step = Matrix.from_existing([this.activation.forward(raw_step.arr[0])]);
+      const output_step = Matrix.from_existing([this.activation.forward(raw_step.row(0))]);
 
       iwb.push(input_with_bias);
       raw.push(raw_step);
@@ -70,6 +70,15 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
     this.matrix = weights;
   }
 
+  accept_inplace(optimizer: Optimizer, changes: Patch) {
+    if (changes instanceof SequentialFullyConnectedLayerPatch == false) throw new Error("Incorrect class");
+    optimizer.step_pairs_inplace(this, [[this.matrix, changes.updates]]);
+  }
+
+  make_patch(gradients: Matrix[]) {
+    return new SequentialFullyConnectedLayerPatch(gradients[0]);
+  }
+
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
     if (propogation_output instanceof SequentialFullyConnectedLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
@@ -77,39 +86,46 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
     const { raw, iwb } = propogation_output;
     const num_steps = raw.length;
 
-    let error_rows: number[][];
+    let error_rows: Float64Array[];
     if (error instanceof Tensor3D == false) throw new Error("Expected a Tensor3D error for a sequence input");
-    error_rows = error.matrix.map((step) => step.arr[0]);
+    error_rows = error.matrix.map((step) => step.row(0));
     if (error_rows.length !== num_steps)
       throw new Error(`SequentialFullyConnectedLayer expected ${num_steps} error steps, got ${error_rows.length}`);
 
-    const updates = Matrix.init(this.matrix.rows, this.matrix.cols);
+    const rows = this.matrix.rows;
+    const cols = this.matrix.cols;
+    const updates = Matrix.init(rows, cols);
     const new_error_steps = new Array(num_steps) as Matrix[];
 
     for (let step = 0; step < num_steps; step++) {
-      const raw_row = raw[step].arr[0];
-      const iwb_row = iwb[step].arr[0];
+      const raw_row = raw[step].row(0);
+      const iwb_row = iwb[step].row(0);
       const error_row = error_rows[step];
-      const new_error = Matrix.init(1, this.matrix.rows - 1).arr[0];
+      const new_error = new Array(rows - 1);
 
-      for (let i = 0; i < this.matrix.rows; i++) {
-        for (let j = 0; j < this.matrix.cols; j++) {
-          // Compute common factor dA/dZ * dC/dA used in both weight and loss adjustment
-          const common = this.activation.backward(raw_row[j]) * error_row[j];
+      // common[j] depends only on the output unit j, so compute it once per
+      // column instead of once per (input unit, output unit) pair
+      const common = new Array(cols);
+      for (let j = 0; j < cols; j++) common[j] = this.activation.backward(raw_row[j]) * error_row[j];
 
-          /**
-           * dC/dW = dZ / dW * dA / dZ * dC / dA
-           * upd = activation from previous layer * derivative(raw_activation) * error
-           * Accumulated across time steps because the weights are shared.
-           */
-          updates.arr[i][j] += iwb_row[i] * common;
+      for (let i = 0; i < rows; i++) {
+        const urow = updates.row(i);
+        const iwi = iwb_row[i];
+        /**
+         * dC/dW = dZ / dW * dA / dZ * dC / dA
+         * upd = activation from previous layer * derivative(raw_activation) * error
+         * Accumulated across time steps because the weights are shared.
+         */
+        for (let j = 0; j < cols; j++) urow[j] += iwi * common[j];
 
-          /**
-           * No need to compute for the final row because they correspond to biases
-           * dC/dA(L-1) = dZ / dA(L-1) * dA / dZ * dC / dA
-           * upd = previous layer weight * derivative(raw_activation) * error
-           */
-          if (i < this.matrix.rows - 1) new_error[i] += this.matrix.arr[i][j] * common;
+        /**
+         * No need to compute for the final row because they correspond to biases
+         */
+        if (i < rows - 1) {
+          const wrow = this.matrix.row(i);
+          let s = 0;
+          for (let j = 0; j < cols; j++) s += wrow[j] * common[j];
+          new_error[i] = s;
         }
       }
 
@@ -122,6 +138,20 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
 
   get_params() {
     return { input: this.input, output: this.output };
+  }
+
+  param_matrices(): Matrix[] {
+    return [this.matrix];
+  }
+
+  set_param_matrices(ms: Matrix[]) {
+    this.matrix = ms[0];
+  }
+
+  accumulate_gradients(patch: Patch, accum: Matrix[]) {
+    if (patch instanceof SequentialFullyConnectedLayerPatch == false)
+      throw new Error("Not SequentialFullyConnectedLayerPatch");
+    accum[0].add_into(patch.updates);
   }
 
   to_json(): SequentialFullyConnectedLayerSerialized {
@@ -163,6 +193,12 @@ export class SequentialFullyConnectedLayerPatch extends Patch {
     if (p instanceof SequentialFullyConnectedLayerPatch == false)
       throw new Error("Not SequentialFullyConnectedLayerPatch");
     return new SequentialFullyConnectedLayerPatch(this.updates.add(p.updates));
+  }
+
+  add_into(p: Patch) {
+    if (p instanceof SequentialFullyConnectedLayerPatch == false)
+      throw new Error("Not SequentialFullyConnectedLayerPatch");
+    this.updates.add_into(p.updates);
   }
 
   scale(c: number) {

@@ -251,7 +251,7 @@ export async function load_pos(p = "./datasets/pos/train.json", existing_labels 
 
       const index = pos_label_indices.indexOf(labels[i]);
       const one_shot = Matrix.init(1, pos_label_indices.length);
-      one_shot.arr[0][index] = 1;
+      one_shot.set(0, index, 1);
 
       word_embeddings.push(vector);
       label_vectors.push(one_shot);

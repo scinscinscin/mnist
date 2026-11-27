@@ -79,7 +79,7 @@ If `best_weights` is set to a filename, the weights of the best-scoring benchmar
 
 ![Demo image](.github/images/image.png)
 
-`predict.html` is a standalone HTML file which takes the weights of `weights_cnn.json` and infers the class of digits drawn. 
+`predict.html` is a standalone HTML file which takes the weights of `weights_cnn_best.json` and infers the class of digits drawn. 
 
 It also shows all the intermediate activation maps per layer.
 

@@ -26,6 +26,21 @@ export abstract class Optimizer {
    * the same order as the input pairs.
    */
   abstract step_pairs(layer: Layer, pairs: [Matrix, Matrix][]): Matrix[];
+
+  /**
+   * In-place variant of step: apply the update directly into each layer's
+   * weight matrices (via accept_inplace) instead of returning new matrices.
+   * Parallel training uses this so the update lands in the shared buffer that
+   * the worker threads read from.
+   */
+  abstract step_inplace(layers: Layer[], patches: Patch[]): void;
+
+  /**
+   * In-place variant of step_pairs: advance the optimizer state and write the
+   * updated weights directly into each pair's weights matrix (its `data`
+   * buffer, which may be backed by shared memory).
+   */
+  abstract step_pairs_inplace(layer: Layer, pairs: [Matrix, Matrix][]): void;
 }
 
 interface ParamState {
@@ -58,6 +73,11 @@ export class AdamW extends Optimizer {
     for (let i = 0; i < layers.length; i++) layers[i].accept(this, patches[i]);
   }
 
+  step_inplace(layers: Layer[], patches: Patch[]): void {
+    this.t++;
+    for (let i = 0; i < layers.length; i++) layers[i].accept_inplace(this, patches[i]);
+  }
+
   // Advance the optimizer state and return the updated weight matrix for each
   // (weights, gradient) pair, in the same order as the input pairs.
   step_pairs(layer: Layer, pairs: [Matrix, Matrix][]): Matrix[] {
@@ -79,23 +99,65 @@ export class AdamW extends Optimizer {
       const state = states[i];
       const updated = Matrix.init(weights.rows, weights.cols);
 
-      for (let r = 0; r < weights.rows; r++)
-        for (let c = 0; c < weights.cols; c++) {
-          const m = this.beta1 * state.m.arr[r][c] + (1 - this.beta1) * gradient.arr[r][c];
-          const v = this.beta2 * state.v.arr[r][c] + (1 - this.beta2) * gradient.arr[r][c] * gradient.arr[r][c];
-          state.m.arr[r][c] = m;
-          state.v.arr[r][c] = v;
+      const n = weights.data.length;
+      const mdata = state.m.data;
+      const vdata = state.v.data;
+      const gdata = gradient.data;
+      const wdata = weights.data;
+      const udata = updated.data;
+      for (let idx = 0; idx < n; idx++) {
+        const m = this.beta1 * mdata[idx] + (1 - this.beta1) * gdata[idx];
+        const v = this.beta2 * vdata[idx] + (1 - this.beta2) * gdata[idx] * gdata[idx];
+        mdata[idx] = m;
+        vdata[idx] = v;
 
-          const m_hat = m / bias_correction_1;
-          const v_hat = v / bias_correction_2;
+        const m_hat = m / bias_correction_1;
+        const v_hat = v / bias_correction_2;
 
-          updated.arr[r][c] =
-            weights.arr[r][c] +
-            (lr * m_hat) / (Math.sqrt(v_hat) + this.epsilon) -
-            lr * this.weight_decay * weights.arr[r][c];
-        }
+        udata[idx] =
+          wdata[idx] + (lr * m_hat) / (Math.sqrt(v_hat) + this.epsilon) - lr * this.weight_decay * wdata[idx];
+      }
 
       return updated;
     });
+  }
+
+  // Same math as step_pairs, but writes the update into the existing weights
+  // buffer (which may be shared memory) instead of allocating a new matrix.
+  step_pairs_inplace(layer: Layer, pairs: [Matrix, Matrix][]): void {
+    let states = this.states.get(layer);
+    if (states == null) {
+      states = pairs.map(([weights]) => ({
+        m: Matrix.init(weights.rows, weights.cols),
+        v: Matrix.init(weights.rows, weights.cols),
+      }));
+      this.states.set(layer, states);
+    }
+
+    const bias_correction_1 = 1 - Math.pow(this.beta1, this.t);
+    const bias_correction_2 = 1 - Math.pow(this.beta2, this.t);
+    const lr = this.learning_rate;
+
+    for (let i = 0; i < pairs.length; i++) {
+      const [weights, gradient] = pairs[i];
+      const state = states[i];
+      const n = weights.data.length;
+      const mdata = state.m.data;
+      const vdata = state.v.data;
+      const gdata = gradient.data;
+      const wdata = weights.data;
+      for (let idx = 0; idx < n; idx++) {
+        const m = this.beta1 * mdata[idx] + (1 - this.beta1) * gdata[idx];
+        const v = this.beta2 * vdata[idx] + (1 - this.beta2) * gdata[idx] * gdata[idx];
+        mdata[idx] = m;
+        vdata[idx] = v;
+
+        const m_hat = m / bias_correction_1;
+        const v_hat = v / bias_correction_2;
+
+        wdata[idx] =
+          wdata[idx] + (lr * m_hat) / (Math.sqrt(v_hat) + this.epsilon) - lr * this.weight_decay * wdata[idx];
+      }
+    }
   }
 }

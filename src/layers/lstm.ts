@@ -34,7 +34,10 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
     this.forget_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed, scale);
     // bias the forget gate towards remembering: its bias row is initialized to
     // +1 so the gate starts above 0.5 (sigmoid(1) ~= 0.73)
-    this.forget_gate_weights.arr[num_gate_inputs - 1] = Array(hidden_size).fill(1);
+    {
+      const off = (num_gate_inputs - 1) * hidden_size;
+      for (let j = 0; j < hidden_size; j++) this.forget_gate_weights.data[off + j] = 1;
+    }
     this.candidate_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed, scale);
     this.output_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed, scale);
   }
@@ -61,21 +64,21 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
     const hidden_states = [] as Matrix[];
     const cell_states = [] as Matrix[];
 
-    let hidden_state = Matrix.init(1, num_hidden).arr[0];
-    let cell_state = Matrix.init(1, num_hidden).arr[0];
+    let hidden_state = new Array<number>(num_hidden).fill(0);
+    let cell_state = new Array<number>(num_hidden).fill(0);
 
     for (const time_step_input of input_steps) {
-      const input_row = time_step_input.arr[0];
+      const input_row = time_step_input.row(0);
       // the shared input to every gate at this step: [x_t, h_{t-1}, 1]
       const combined_row = Matrix.from_existing([[...input_row, ...hidden_state, 1]]);
 
       // each gate is its own linear projection of the combined row, followed
       // by its own activation: input/forget/output use sigmoid, candidate uses
       // tanh
-      const forget_gate_preactivation = combined_row.multiply(this.forget_gate_weights).arr[0];
-      const input_gate_preactivation = combined_row.multiply(this.input_gate_weights).arr[0];
-      const output_gate_preactivation = combined_row.multiply(this.output_gate_weights).arr[0];
-      const candidate_gate_preactivation = combined_row.multiply(this.candidate_gate_weights).arr[0];
+      const forget_gate_preactivation = combined_row.multiply(this.forget_gate_weights).row(0);
+      const input_gate_preactivation = combined_row.multiply(this.input_gate_weights).row(0);
+      const output_gate_preactivation = combined_row.multiply(this.output_gate_weights).row(0);
+      const candidate_gate_preactivation = combined_row.multiply(this.candidate_gate_weights).row(0);
 
       forget_gate_preactivations.push(Matrix.from_existing([forget_gate_preactivation]));
       input_gate_preactivations.push(Matrix.from_existing([input_gate_preactivation]));
@@ -138,6 +141,20 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
     this.output_gate_weights = output_gate;
   }
 
+  accept_inplace(optimizer: Optimizer, changes: Patch) {
+    if (changes instanceof LSTMLayerPatch == false) throw new Error("Incorrect class");
+    optimizer.step_pairs_inplace(this, [
+      [this.input_gate_weights, changes.input_gate_updates],
+      [this.forget_gate_weights, changes.forget_gate_updates],
+      [this.candidate_gate_weights, changes.candidate_gate_updates],
+      [this.output_gate_weights, changes.output_gate_updates],
+    ]);
+  }
+
+  make_patch(gradients: Matrix[]) {
+    return new LSTMLayerPatch(gradients[0], gradients[1], gradients[2], gradients[3]);
+  }
+
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
     if (error instanceof Tensor3D == false || propogation_output instanceof LSTMLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
@@ -168,26 +185,26 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
     // gradients carried back through the recurrence: hidden_carry is
     // dL/dh_{t-1} and cell_carry is f_t * dL/dc_t from the step behind the
     // current one
-    let hidden_carry = Matrix.init(1, num_hidden).arr[0];
-    let cell_carry = Matrix.init(1, num_hidden).arr[0];
+    let hidden_carry: ArrayLike<number> = new Array<number>(num_hidden).fill(0);
+    let cell_carry: number[] = new Array<number>(num_hidden).fill(0);
 
     for (let step_index = num_steps - 1; step_index >= 0; step_index--) {
-      const error_step = error.matrix[step_index].arr[0];
-      const cell_state = cell_states[step_index].arr[0];
-      const previous_cell_state = step_index > 0 ? cell_states[step_index - 1].arr[0] : null;
-      const input_row = input_steps[step_index].arr[0];
-      const previous_hidden_state = step_index > 0 ? hidden_states[step_index - 1].arr[0] : null;
+      const error_step = error.matrix[step_index].row(0);
+      const cell_state = cell_states[step_index].row(0);
+      const previous_cell_state = step_index > 0 ? cell_states[step_index - 1].row(0) : null;
+      const input_row = input_steps[step_index].row(0);
+      const previous_hidden_state = step_index > 0 ? hidden_states[step_index - 1].row(0) : null;
 
       // recompute each gate value from its stored pre-activation
-      const input_gate = sigmoid.forward(input_gate_preactivations[step_index].arr[0]);
-      const forget_gate = sigmoid.forward(forget_gate_preactivations[step_index].arr[0]);
-      const candidate_gate = tanh.forward(candidate_gate_preactivations[step_index].arr[0]);
-      const output_gate = sigmoid.forward(output_gate_preactivations[step_index].arr[0]);
+      const input_gate = sigmoid.forward(input_gate_preactivations[step_index].row(0));
+      const forget_gate = sigmoid.forward(forget_gate_preactivations[step_index].row(0));
+      const candidate_gate = tanh.forward(candidate_gate_preactivations[step_index].row(0));
+      const output_gate = sigmoid.forward(output_gate_preactivations[step_index].row(0));
 
-      const input_gate_preactivation_gradient = Matrix.init(1, num_hidden).arr[0];
-      const forget_gate_preactivation_gradient = Matrix.init(1, num_hidden).arr[0];
-      const candidate_gate_preactivation_gradient = Matrix.init(1, num_hidden).arr[0];
-      const output_gate_preactivation_gradient = Matrix.init(1, num_hidden).arr[0];
+      const input_gate_preactivation_gradient = new Array<number>(num_hidden).fill(0);
+      const forget_gate_preactivation_gradient = new Array<number>(num_hidden).fill(0);
+      const candidate_gate_preactivation_gradient = new Array<number>(num_hidden).fill(0);
+      const output_gate_preactivation_gradient = new Array<number>(num_hidden).fill(0);
       const cell_gradients = [] as number[];
 
       for (let unit = 0; unit < num_hidden; unit++) {
@@ -249,25 +266,33 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
       // pre-activations, so each receives a contribution from every gate
       const input_gradients = Matrix.init(1, num_input);
       for (let unit = 0; unit < num_input; unit++)
-        input_gradients.arr[0][unit] = this.gradient_through_gates(
+        input_gradients.set(
+          0,
           unit,
-          input_gate_preactivation_gradient,
-          forget_gate_preactivation_gradient,
-          candidate_gate_preactivation_gradient,
-          output_gate_preactivation_gradient,
+          this.gradient_through_gates(
+            unit,
+            input_gate_preactivation_gradient,
+            forget_gate_preactivation_gradient,
+            candidate_gate_preactivation_gradient,
+            output_gate_preactivation_gradient,
+          ),
         );
 
       const hidden_state_gradients = Matrix.init(1, num_hidden);
       for (let unit = 0; unit < num_hidden; unit++)
-        hidden_state_gradients.arr[0][unit] = this.gradient_through_gates(
-          num_input + unit,
-          input_gate_preactivation_gradient,
-          forget_gate_preactivation_gradient,
-          candidate_gate_preactivation_gradient,
-          output_gate_preactivation_gradient,
+        hidden_state_gradients.set(
+          0,
+          unit,
+          this.gradient_through_gates(
+            num_input + unit,
+            input_gate_preactivation_gradient,
+            forget_gate_preactivation_gradient,
+            candidate_gate_preactivation_gradient,
+            output_gate_preactivation_gradient,
+          ),
         );
 
-      hidden_carry = hidden_state_gradients.arr[0];
+      hidden_carry = hidden_state_gradients.row(0);
       // c_t feeds c_{t-1} scaled by the forget gate of this step
       cell_carry = cell_gradients.map((gradient, unit) => gradient * forget_gate[unit]);
       new_error_steps[step_index] = input_gradients;
@@ -283,22 +308,24 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
   // pre-activation gradient row, accumulated into that gate's update matrix
   private accumulate_gate_updates(
     gate_updates: Matrix,
-    gate_preactivation_gradient: number[],
-    input_row: number[],
-    previous_hidden_state: number[] | null,
+    gate_preactivation_gradient: ArrayLike<number>,
+    input_row: ArrayLike<number>,
+    previous_hidden_state: ArrayLike<number> | null,
   ) {
     const num_input = this.input_size;
     const num_hidden = this.hidden_size;
+    const cols = gate_updates.cols;
+    const d = gate_updates.data;
 
     for (let unit = 0; unit < num_hidden; unit++) {
       const gate_gradient = gate_preactivation_gradient[unit];
 
       for (let input_index = 0; input_index < num_input; input_index++)
-        gate_updates.arr[input_index][unit] += input_row[input_index] * gate_gradient;
+        d[input_index * cols + unit] += input_row[input_index] * gate_gradient;
       for (let hidden_index = 0; hidden_index < num_hidden; hidden_index++)
-        gate_updates.arr[num_input + hidden_index][unit] +=
+        d[(num_input + hidden_index) * cols + unit] +=
           (previous_hidden_state ? previous_hidden_state[hidden_index] : 0) * gate_gradient;
-      gate_updates.arr[num_input + num_hidden][unit] += gate_gradient;
+      d[(num_input + num_hidden) * cols + unit] += gate_gradient;
     }
   }
 
@@ -306,24 +333,53 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
   // gates: each gate contributes (gate_preactivation_gradient · gate_row)
   private gradient_through_gates(
     weight_row_index: number,
-    input_gate_preactivation_gradient: number[],
-    forget_gate_preactivation_gradient: number[],
-    candidate_gate_preactivation_gradient: number[],
-    output_gate_preactivation_gradient: number[],
+    input_gate_preactivation_gradient: ArrayLike<number>,
+    forget_gate_preactivation_gradient: ArrayLike<number>,
+    candidate_gate_preactivation_gradient: ArrayLike<number>,
+    output_gate_preactivation_gradient: ArrayLike<number>,
   ) {
     const num_hidden = this.hidden_size;
     let gradient = 0;
+    const iw = this.input_gate_weights.data;
+    const fw = this.forget_gate_weights.data;
+    const cw = this.candidate_gate_weights.data;
+    const ow = this.output_gate_weights.data;
+    const row_off = weight_row_index * num_hidden;
     for (let unit = 0; unit < num_hidden; unit++) {
-      gradient += input_gate_preactivation_gradient[unit] * this.input_gate_weights.arr[weight_row_index][unit];
-      gradient += forget_gate_preactivation_gradient[unit] * this.forget_gate_weights.arr[weight_row_index][unit];
-      gradient += candidate_gate_preactivation_gradient[unit] * this.candidate_gate_weights.arr[weight_row_index][unit];
-      gradient += output_gate_preactivation_gradient[unit] * this.output_gate_weights.arr[weight_row_index][unit];
+      gradient += input_gate_preactivation_gradient[unit] * iw[row_off + unit];
+      gradient += forget_gate_preactivation_gradient[unit] * fw[row_off + unit];
+      gradient += candidate_gate_preactivation_gradient[unit] * cw[row_off + unit];
+      gradient += output_gate_preactivation_gradient[unit] * ow[row_off + unit];
     }
     return gradient;
   }
 
   get_params() {
     return { input_size: this.input_size, hidden_size: this.hidden_size };
+  }
+
+  param_matrices(): Matrix[] {
+    return [
+      this.input_gate_weights,
+      this.forget_gate_weights,
+      this.candidate_gate_weights,
+      this.output_gate_weights,
+    ];
+  }
+
+  set_param_matrices(ms: Matrix[]) {
+    this.input_gate_weights = ms[0];
+    this.forget_gate_weights = ms[1];
+    this.candidate_gate_weights = ms[2];
+    this.output_gate_weights = ms[3];
+  }
+
+  accumulate_gradients(patch: Patch, accum: Matrix[]) {
+    if (patch instanceof LSTMLayerPatch == false) throw new Error("Not LSTMLayerPatch");
+    accum[0].add_into(patch.input_gate_updates);
+    accum[1].add_into(patch.forget_gate_updates);
+    accum[2].add_into(patch.candidate_gate_updates);
+    accum[3].add_into(patch.output_gate_updates);
   }
 
   to_json(): LSTMLayerSerialized {
@@ -383,6 +439,14 @@ export class LSTMLayerPatch extends Patch {
       this.candidate_gate_updates.add(other.candidate_gate_updates),
       this.output_gate_updates.add(other.output_gate_updates),
     );
+  }
+
+  add_into(other: Patch) {
+    if (other instanceof LSTMLayerPatch == false) throw new Error("Not LSTMLayerPatch");
+    this.input_gate_updates.add_into(other.input_gate_updates);
+    this.forget_gate_updates.add_into(other.forget_gate_updates);
+    this.candidate_gate_updates.add_into(other.candidate_gate_updates);
+    this.output_gate_updates.add_into(other.output_gate_updates);
   }
 
   scale(factor: number) {

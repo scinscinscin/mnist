@@ -20,9 +20,10 @@ export class ClassificationCrossEntropy1D extends Benchmarker {
     if (label instanceof Tensor2D == false || pred instanceof Tensor2D == false)
       throw new Error("CrossEntropyLoss1D expects Tensor2D parameters");
 
-    const f = pred.matrix;
+    const f_row = pred.matrix.row(0);
+    const l_row = label.matrix.row(0);
     let loss = 0;
-    for (let k = 0; k < f.arr[0].length; k++) if (label.matrix.arr[0][k] === 1) loss = -Math.log(f.arr[0][k]);
+    for (let k = 0; k < pred.matrix.cols; k++) if (l_row[k] === 1) loss = -Math.log(f_row[k]);
     return loss;
   }
 
@@ -35,9 +36,10 @@ export class ClassificationCrossEntropy1D extends Benchmarker {
 
     for (const sample of this.samples) {
       const forward = nn.forward(sample.input);
-      const output = (forward.final as Tensor2D).matrix.arr[0];
+      // plain number[] copies: the top-k logic below relies on number[] sort
+      const output = Array.from((forward.final as Tensor2D).matrix.row(0));
       const predicted = output.indexOf(Math.max(...output));
-      const true_label = (sample.label as Tensor2D).matrix.arr[0].indexOf(1);
+      const true_label = Array.from((sample.label as Tensor2D).matrix.row(0)).indexOf(1);
 
       total_per_label[true_label]++;
       predicted_per_label[predicted]++;

@@ -11,7 +11,7 @@ nn.describe({ rows: 1, columns: 784 });
 
 const { final } = nn.forward(sample.input);
 const index_argmax = (x: Tensor) => {
-  const arr = (x as Tensor2D).matrix.arr[0];
+  const arr = Array.from((x as Tensor2D).matrix.row(0));
   return arr.indexOf(Math.max(...arr));
 };
 

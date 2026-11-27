@@ -59,7 +59,7 @@ export class BiLSTMLayer extends Layer<BiLSTMLayerSerialized> {
     const output_steps = [] as Matrix[];
     for (let t = 0; t < input_steps.length; t++)
       output_steps.push(
-        Matrix.from_existing([[...forward_output.hidden_states[t].arr[0], ...backward_steps[t].arr[0]]]),
+        Matrix.from_existing([[...forward_output.hidden_states[t].row(0), ...backward_steps[t].row(0)]]),
       );
 
     return new BiLSTMLayerOutput(forward_output, backward_output, output_steps);
@@ -78,6 +78,20 @@ export class BiLSTMLayer extends Layer<BiLSTMLayerSerialized> {
     // half of the patch
     this.forward_lstm.accept(optimizer, changes.forward_updates);
     this.backward_lstm.accept(optimizer, changes.backward_updates);
+  }
+
+  accept_inplace(optimizer: Optimizer, changes: Patch) {
+    if (changes instanceof BiLSTMLayerPatch == false) throw new Error("Incorrect class");
+    this.forward_lstm.accept_inplace(optimizer, changes.forward_updates);
+    this.backward_lstm.accept_inplace(optimizer, changes.backward_updates);
+  }
+
+  make_patch(gradients: Matrix[]) {
+    const n = this.forward_lstm.param_matrices().length;
+    return new BiLSTMLayerPatch(
+      this.forward_lstm.make_patch(gradients.slice(0, n)) as LSTMLayerPatch,
+      this.backward_lstm.make_patch(gradients.slice(n)) as LSTMLayerPatch,
+    );
   }
 
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
@@ -100,7 +114,7 @@ export class BiLSTMLayer extends Layer<BiLSTMLayerSerialized> {
     const forward_errors = new Array(num_steps) as Matrix[];
     const backward_errors = new Array(num_steps) as Matrix[];
     for (let t = 0; t < num_steps; t++) {
-      const error_row = error_steps[t].arr[0];
+      const error_row = error_steps[t].row(0);
       if (error_row.length !== 2 * num_hidden)
         throw new Error(`BiLSTMLayer expected error rows of ${2 * num_hidden} columns, got ${error_row.length}`);
 
@@ -116,8 +130,8 @@ export class BiLSTMLayer extends Layer<BiLSTMLayerSerialized> {
     // the backward direction's reversed steps to the original step order
     const new_error_steps = new Array(num_steps) as Matrix[];
     for (let t = 0; t < num_steps; t++) {
-      const forward_error_row = forward.new_error.matrix[t].arr[0];
-      const backward_error_row = backward.new_error.matrix[num_steps - 1 - t].arr[0];
+      const forward_error_row = forward.new_error.matrix[t].row(0);
+      const backward_error_row = backward.new_error.matrix[num_steps - 1 - t].row(0);
       new_error_steps[t] = Matrix.from_existing([forward_error_row.map((v, i) => v + backward_error_row[i])]);
     }
 
@@ -129,6 +143,23 @@ export class BiLSTMLayer extends Layer<BiLSTMLayerSerialized> {
 
   get_params() {
     return { input_size: this.input_size, hidden_size: this.hidden_size };
+  }
+
+  param_matrices(): Matrix[] {
+    return [...this.forward_lstm.param_matrices(), ...this.backward_lstm.param_matrices()];
+  }
+
+  set_param_matrices(ms: Matrix[]) {
+    const n = this.forward_lstm.param_matrices().length;
+    this.forward_lstm.set_param_matrices(ms.slice(0, n));
+    this.backward_lstm.set_param_matrices(ms.slice(n));
+  }
+
+  accumulate_gradients(patch: Patch, accum: Matrix[]) {
+    if (patch instanceof BiLSTMLayerPatch == false) throw new Error("Not BiLSTMLayerPatch");
+    const n = this.forward_lstm.param_matrices().length;
+    this.forward_lstm.accumulate_gradients(patch.forward_updates, accum.slice(0, n));
+    this.backward_lstm.accumulate_gradients(patch.backward_updates, accum.slice(n));
   }
 
   to_json(): BiLSTMLayerSerialized {
@@ -178,6 +209,12 @@ export class BiLSTMLayerPatch extends Patch {
       this.forward_updates.add(other.forward_updates) as LSTMLayerPatch,
       this.backward_updates.add(other.backward_updates) as LSTMLayerPatch,
     );
+  }
+
+  add_into(other: Patch) {
+    if (other instanceof BiLSTMLayerPatch == false) throw new Error("Not BiLSTMLayerPatch");
+    this.forward_updates.add_into(other.forward_updates);
+    this.backward_updates.add_into(other.backward_updates);
   }
 
   scale(factor: number) {

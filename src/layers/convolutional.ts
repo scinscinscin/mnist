@@ -23,7 +23,9 @@ interface ConvolutionalLayerSerialized {
 export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
   readonly type = "ConvolutionalLayer";
   kernels: Matrix[][];
-  bias: number[];
+  // 1 x output_channels row. Stored as a Matrix (rather than a number[]) so it
+  // can share a buffer with the kernels during parallel training.
+  bias: Matrix;
 
   constructor(
     kconfig: { rows: number; cols: number; input_channels: number; output_channels: number },
@@ -33,7 +35,6 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
   ) {
     super();
     const kernels = [] as Matrix[][];
-    const bias = [] as number[];
 
     // He initialization: zero-centered weights scaled by the fan-in keep
     // pre-activation magnitudes O(1) through the conv stack, so the ReLU and
@@ -46,11 +47,11 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
       for (let j = 0; j < kconfig.input_channels; j++)
         kernel.push(Matrix.from_uniform(kconfig.rows, kconfig.cols, seed, scale));
       kernels.push(kernel);
-      bias.push(0);
     }
 
     this.kernels = kernels;
-    this.bias = bias;
+    // zero-initialized 1 x output_channels bias row
+    this.bias = Matrix.init(1, kconfig.output_channels);
   }
 
   forward(input: Tensor): ConvolutionalLayerOutput {
@@ -91,6 +92,9 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
         // Apply the convolutions. The kernel is walked over the input with the
         // given stride and dilation; positions covered by the zero padding fall
         // outside the input and contribute nothing.
+        const raw_d = raw.data;
+        const k_d = kernel_slice.data;
+        const in_d = input_slice.data;
         for (let i = 0; i < output_rows; i++)
           for (let j = 0; j < output_cols; j++)
             for (let r = 0; r < kernel_rows; r++)
@@ -98,14 +102,17 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
                 const in_r = i * stride - padding + r * dilation;
                 const in_c = j * stride - padding + c * dilation;
                 if (in_r >= 0 && in_r < input_rows && in_c >= 0 && in_c < input_cols)
-                  raw.arr[i][j] += kernel_slice.arr[r][c] * input_slice.arr[in_r][in_c];
+                  raw_d[i * output_cols + j] += k_d[r * kernel_cols + c] * in_d[in_r * input_cols + in_c];
               }
       }
 
       // add the bias, then apply the activation row-wise
-      raw = raw.map((x) => x + this.bias[output_channels.length]);
+      const bias_val = this.bias.data[output_channels.length];
+      raw = raw.map((x) => x + bias_val);
       output_channels_raw.push(raw);
-      output_channels.push(Matrix.from_existing(raw.arr.map((row) => this.activation.forward(row))));
+      const activated_rows: ArrayLike<number>[] = [];
+      for (let i = 0; i < output_rows; i++) activated_rows.push(this.activation.forward(raw.row(i)));
+      output_channels.push(Matrix.from_existing(activated_rows));
     }
 
     return new ConvolutionalLayerOutput(output_channels_raw, output_channels, input_channels);
@@ -115,7 +122,7 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
     if (patch instanceof ConvolutionalLayerPatch == false) throw new Error("Incorrect class");
 
     this.kernels = this.kernels.map((kernel, oc) => kernel.map((k, ci) => k.add(patch.updates[oc][ci])));
-    this.bias = this.bias.map((b, i) => b + patch.bias[i]);
+    this.bias = this.bias.add(Matrix.from_existing([patch.bias]));
   }
 
   accept(optimizer: Optimizer, patch: Patch) {
@@ -125,7 +132,7 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
     for (let oc = 0; oc < this.kernels.length; oc++)
       for (let ci = 0; ci < this.kernels[oc].length; ci++) pairs.push([this.kernels[oc][ci], patch.updates[oc][ci]]);
     // the biases are scalars; fold them into a 1 x N row to reuse step_pairs
-    pairs.push([Matrix.from_existing([this.bias]), Matrix.from_existing([patch.bias])]);
+    pairs.push([this.bias, Matrix.from_existing([patch.bias])]);
 
     const updated = optimizer.step_pairs(this, pairs);
     const kernels = [] as Matrix[][];
@@ -135,7 +142,30 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
       kernels.push(kernel);
     }
     this.kernels = kernels;
-    this.bias = updated[updated.length - 1].arr[0];
+    this.bias = updated[updated.length - 1];
+  }
+
+  accept_inplace(optimizer: Optimizer, patch: Patch) {
+    if (patch instanceof ConvolutionalLayerPatch == false) throw new Error("Incorrect class");
+    const pairs = [] as [Matrix, Matrix][];
+    for (let oc = 0; oc < this.kernels.length; oc++)
+      for (let ci = 0; ci < this.kernels[oc].length; ci++) pairs.push([this.kernels[oc][ci], patch.updates[oc][ci]]);
+    pairs.push([this.bias, Matrix.from_existing([patch.bias])]);
+    optimizer.step_pairs_inplace(this, pairs);
+  }
+
+  make_patch(gradients: Matrix[]) {
+    // gradients: kernels flattened oc-major, then the 1 x N bias row
+    const input_channels = this.kernels[0].length;
+    const updates = [] as Matrix[][];
+    let idx = 0;
+    for (let oc = 0; oc < this.kernels.length; oc++) {
+      const kernel = [] as Matrix[];
+      for (let ci = 0; ci < input_channels; ci++) kernel.push(gradients[idx++]);
+      updates.push(kernel);
+    }
+    const bias = Array.from(gradients[idx].row(0));
+    return new ConvolutionalLayerPatch(updates, bias);
   }
 
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
@@ -162,13 +192,25 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
       const kernel_updates = kernel.map((k) => Matrix.init(k.rows, k.cols));
       let bias_update = 0;
 
+      const raw_d = raw[oc].data;
+      const raw_cols = raw[oc].cols;
+      const err_d = error_channels[oc].data;
+      const err_rows = error_channels[oc].rows;
+      const err_cols = error_channels[oc].cols;
+
       for (let ci = 0; ci < kernel.length; ci++) {
         const input_slice = input[ci];
+        const in_d = input_slice.data;
+        const ku_d = kernel_updates[ci].data;
+        const ku_cols = kernel_updates[ci].cols;
+        const ne_d = new_error[ci].data;
+        const ne_cols = new_error[ci].cols;
+        const k_d = kernel[ci].data;
 
-        for (let i = 0; i < error_channels[oc].rows; i++)
-          for (let j = 0; j < error_channels[oc].cols; j++) {
+        for (let i = 0; i < err_rows; i++)
+          for (let j = 0; j < err_cols; j++) {
             // Compute common factor dA/dZ * dC/dA used in both weight and loss adjustment
-            const common = this.activation.backward(raw[oc].arr[i][j]) * error_channels[oc].arr[i][j];
+            const common = this.activation.backward(raw_d[i * raw_cols + j]) * err_d[i * err_cols + j];
             bias_update += common;
 
             /**
@@ -180,8 +222,8 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
                 const in_r = i * stride - padding + r * dilation;
                 const in_c = j * stride - padding + c * dilation;
                 if (in_r >= 0 && in_r < input_rows && in_c >= 0 && in_c < input_cols) {
-                  kernel_updates[ci].arr[r][c] += input_slice.arr[in_r][in_c] * common;
-                  new_error[ci].arr[in_r][in_c] += kernel[ci].arr[r][c] * common;
+                  ku_d[r * ku_cols + c] += in_d[in_r * input_cols + in_c] * common;
+                  ne_d[in_r * ne_cols + in_c] += k_d[r * kernel_cols + c] * common;
                 }
               }
           }
@@ -211,10 +253,40 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
     };
   }
 
+  // order: kernels flattened oc-major (matching accept's pair order), then bias
+  param_matrices(): Matrix[] {
+    const flat = [] as Matrix[];
+    for (const kernel of this.kernels) for (const k of kernel) flat.push(k);
+    flat.push(this.bias);
+    return flat;
+  }
+
+  set_param_matrices(ms: Matrix[]) {
+    const input_channels = this.kernels[0].length;
+    const kernels = [] as Matrix[][];
+    let idx = 0;
+    for (let oc = 0; oc < this.kernels.length; oc++) {
+      const kernel = [] as Matrix[];
+      for (let ci = 0; ci < input_channels; ci++) kernel.push(ms[idx++]);
+      kernels.push(kernel);
+    }
+    this.kernels = kernels;
+    this.bias = ms[idx];
+  }
+
+  accumulate_gradients(patch: Patch, accum: Matrix[]) {
+    if (patch instanceof ConvolutionalLayerPatch == false) throw new Error("Not ConvolutionalLayerPatch");
+    let idx = 0;
+    for (let oc = 0; oc < this.kernels.length; oc++)
+      for (let ci = 0; ci < this.kernels[oc].length; ci++) accum[idx++].add_into(patch.updates[oc][ci]);
+    // accum[idx] is the 1 x N bias row
+    for (let i = 0; i < patch.bias.length; i++) accum[idx].data[i] += patch.bias[i];
+  }
+
   to_json(): ConvolutionalLayerSerialized {
     return {
       kernels: this.kernels.map((kernel) => kernel.map((k) => k.to_json())),
-      bias: this.bias,
+      bias: Array.from(this.bias.row(0)),
       activation: this.activation.id,
     };
   }
@@ -273,6 +345,13 @@ export class ConvolutionalLayerPatch extends Patch {
     );
   }
 
+  add_into(p: Patch) {
+    if (p instanceof ConvolutionalLayerPatch == false) throw new Error("Not ConvolutionalLayerPatch");
+    for (let oc = 0; oc < this.updates.length; oc++)
+      for (let ci = 0; ci < this.updates[oc].length; ci++) this.updates[oc][ci].add_into(p.updates[oc][ci]);
+    for (let i = 0; i < this.bias.length; i++) this.bias[i] += p.bias[i];
+  }
+
   scale(c: number): Patch {
     return new ConvolutionalLayerPatch(
       this.updates.map((kernel) => kernel.map((m) => m.multiply_scalar(c))),
@@ -328,6 +407,9 @@ export class MaxPoolingLayer extends Layer<MaxPoolingLayerSerialized> {
       const pooled = Matrix.init(output_rows, output_cols);
       // marks the argmax of each window; only that element receives the error
       const mask_channel = Matrix.init(input_channel.rows, input_channel.cols);
+      const in_d = input_channel.data;
+      const p_d = pooled.data;
+      const m_d = mask_channel.data;
 
       for (let i = 0; i < output_rows; i++)
         for (let j = 0; j < output_cols; j++) {
@@ -337,7 +419,7 @@ export class MaxPoolingLayer extends Layer<MaxPoolingLayerSerialized> {
 
           for (let r = 0; r < this.rows; r++)
             for (let c = 0; c < this.cols; c++) {
-              const v = input_channel.arr[i * stride_rows + r][j * stride_cols + c];
+              const v = in_d[(i * stride_rows + r) * input_cols + (j * stride_cols + c)];
               if (v > max) {
                 max = v;
                 max_r = r;
@@ -345,8 +427,8 @@ export class MaxPoolingLayer extends Layer<MaxPoolingLayerSerialized> {
               }
             }
 
-          pooled.arr[i][j] = max;
-          mask_channel.arr[i * stride_rows + max_r][j * stride_cols + max_c] = 1;
+          p_d[i * output_cols + j] = max;
+          m_d[(i * stride_rows + max_r) * input_cols + (j * stride_cols + max_c)] = 1;
         }
 
       output.push(pooled);
@@ -377,12 +459,15 @@ export class MaxPoolingLayer extends Layer<MaxPoolingLayerSerialized> {
       const input_cols = (e.cols - 1) * stride_cols + this.cols;
       const unrolled = Matrix.init(input_rows, input_cols);
 
+      const u_d = unrolled.data;
+      const e_d = e.data;
+      const m_d = mask[ch].data;
       for (let i = 0; i < e.rows; i++)
         for (let j = 0; j < e.cols; j++)
           for (let r = 0; r < this.rows; r++)
             for (let c = 0; c < this.cols; c++)
-              unrolled.arr[i * stride_rows + r][j * stride_cols + c] =
-                e.arr[i][j] * mask[ch].arr[i * stride_rows + r][j * stride_cols + c];
+              u_d[(i * stride_rows + r) * input_cols + (j * stride_cols + c)] =
+                e_d[i * e.cols + j] * m_d[(i * stride_rows + r) * input_cols + (j * stride_cols + c)];
 
       return unrolled;
     });
@@ -392,6 +477,20 @@ export class MaxPoolingLayer extends Layer<MaxPoolingLayerSerialized> {
 
   get_params() {
     return { rows: this.rows, cols: this.cols, stride: this.stride };
+  }
+
+  param_matrices(): Matrix[] {
+    return [];
+  }
+
+  set_param_matrices(_ms: Matrix[]) {}
+
+  accumulate_gradients(_patch: Patch, _accum: Matrix[]) {}
+
+  accept_inplace(_optimizer: Optimizer, _patch: Patch) {}
+
+  make_patch(_gradients: Matrix[]) {
+    return new NoopPatch();
   }
 
   to_json(): MaxPoolingLayerSerialized {
@@ -472,12 +571,15 @@ export class AveragePoolingLayer extends Layer<AveragePoolingLayerSerialized> {
       input_channels.map((input) => {
         const pooled = Matrix.init(output_rows, output_cols);
 
+        const in_d = input.data;
+        const p_d = pooled.data;
         for (let i = 0; i < output_rows; i++)
           for (let j = 0; j < output_cols; j++) {
             let cumulative = 0;
             for (let r = 0; r < this.rows; r++)
-              for (let c = 0; c < this.cols; c++) cumulative += input.arr[i * stride_rows + r][j * stride_cols + c];
-            pooled.arr[i][j] = cumulative / (this.rows * this.cols);
+              for (let c = 0; c < this.cols; c++)
+                cumulative += in_d[(i * stride_rows + r) * input_cols + (j * stride_cols + c)];
+            p_d[i * output_cols + j] = cumulative / (this.rows * this.cols);
           }
 
         return pooled;
@@ -503,11 +605,14 @@ export class AveragePoolingLayer extends Layer<AveragePoolingLayerSerialized> {
       const input_cols = (e.cols - 1) * stride_cols + this.cols;
       const unrolled = Matrix.init(input_rows, input_cols);
 
+      const u_d = unrolled.data;
+      const e_d = e.data;
       for (let i = 0; i < e.rows; i++)
         for (let j = 0; j < e.cols; j++)
           for (let r = 0; r < this.rows; r++)
             for (let c = 0; c < this.cols; c++)
-              unrolled.arr[i * stride_rows + r][j * stride_cols + c] = e.arr[i][j] / (this.rows * this.cols);
+              u_d[(i * stride_rows + r) * input_cols + (j * stride_cols + c)] =
+                e_d[i * e.cols + j] / (this.rows * this.cols);
 
       return unrolled;
     });
@@ -517,6 +622,20 @@ export class AveragePoolingLayer extends Layer<AveragePoolingLayerSerialized> {
 
   get_params() {
     return { rows: this.rows, cols: this.cols, stride: this.stride };
+  }
+
+  param_matrices(): Matrix[] {
+    return [];
+  }
+
+  set_param_matrices(_ms: Matrix[]) {}
+
+  accumulate_gradients(_patch: Patch, _accum: Matrix[]) {}
+
+  accept_inplace(_optimizer: Optimizer, _patch: Patch) {}
+
+  make_patch(_gradients: Matrix[]) {
+    return new NoopPatch();
   }
 
   to_json(): AveragePoolingLayerSerialized {
@@ -582,7 +701,8 @@ export class FlattenLayer extends Layer<FlattenLayerLayerSerialized> {
 
     const input_channels = input.matrix;
     const flat = [] as number[];
-    for (const channel of input_channels) for (const row of channel.arr) flat.push(...row);
+    for (const channel of input_channels)
+      for (let i = 0; i < channel.rows; i++) flat.push(...channel.row(i));
     return new FlattenLayerLayerOutput(Matrix.from_existing([flat]));
   }
 
@@ -599,12 +719,12 @@ export class FlattenLayer extends Layer<FlattenLayerLayerSerialized> {
 
     // unroll the 1d error row back into per-channel feature maps, inverting
     // the forward pass: channels were flattened first, then each row in order
-    const flat = error_matrix.arr[0];
+    const flat = error_matrix.row(0);
     const unrolled = [] as Matrix[];
     let offset = 0;
 
     for (let ch = 0; ch < this.channels; ch++) {
-      const channel = [] as number[][];
+      const channel = [] as ArrayLike<number>[];
       for (let r = 0; r < this.rows; r++)
         channel.push(flat.slice(offset + r * this.cols, offset + (r + 1) * this.cols));
 
@@ -622,6 +742,20 @@ export class FlattenLayer extends Layer<FlattenLayerLayerSerialized> {
 
   get_params() {
     return { rows: this.rows, cols: this.cols, channels: this.channels };
+  }
+
+  param_matrices(): Matrix[] {
+    return [];
+  }
+
+  set_param_matrices(_ms: Matrix[]) {}
+
+  accumulate_gradients(_patch: Patch, _accum: Matrix[]) {}
+
+  accept_inplace(_optimizer: Optimizer, _patch: Patch) {}
+
+  make_patch(_gradients: Matrix[]) {
+    return new NoopPatch();
   }
 
   to_json() {
@@ -657,7 +791,7 @@ register_layer("ConvolutionalLayer", (data) => {
   layer.kernels = data.kernels.map(
     (channel_kernels: MatrixSerialized[]) => channel_kernels.map((k) => Matrix.from_existing(k.data)),
   );
-  layer.bias = data.bias;
+  layer.bias = Matrix.from_existing([data.bias]);
   return layer;
 });
 

@@ -40,7 +40,10 @@ export class GRULayer extends Layer<GRULayerSerialized> {
     // initialized to +1 so the gate starts above 0.5 (sigmoid(1) ~= 0.73), the
     // GRU analogue of the LSTM forget gate bias
     this.update_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed, scale);
-    this.update_gate_weights.arr[num_gate_inputs - 1] = Array(hidden_size).fill(1);
+    {
+      const off = (num_gate_inputs - 1) * hidden_size;
+      for (let j = 0; j < hidden_size; j++) this.update_gate_weights.data[off + j] = 1;
+    }
     this.candidate_gate_weights = Matrix.from_uniform(num_gate_inputs, hidden_size, seed, scale);
   }
 
@@ -64,16 +67,16 @@ export class GRULayer extends Layer<GRULayerSerialized> {
     const candidate_gate_preactivations = [] as Matrix[];
     const hidden_states = [] as Matrix[];
 
-    let hidden_state = Matrix.init(1, num_hidden).arr[0];
+    let hidden_state = new Array<number>(num_hidden).fill(0);
 
     for (const time_step_input of input_steps) {
-      const input_row = time_step_input.arr[0];
+      const input_row = time_step_input.row(0);
       // the shared input to the reset and update gates at this step:
       // [x_t, h_{t-1}, 1]
       const combined_row = Matrix.from_existing([[...input_row, ...hidden_state, 1]]);
 
-      const reset_gate_preactivation = combined_row.multiply(this.reset_gate_weights).arr[0];
-      const update_gate_preactivation = combined_row.multiply(this.update_gate_weights).arr[0];
+      const reset_gate_preactivation = combined_row.multiply(this.reset_gate_weights).row(0);
+      const update_gate_preactivation = combined_row.multiply(this.update_gate_weights).row(0);
 
       reset_gate_preactivations.push(Matrix.from_existing([reset_gate_preactivation]));
       update_gate_preactivations.push(Matrix.from_existing([update_gate_preactivation]));
@@ -85,7 +88,7 @@ export class GRULayer extends Layer<GRULayerSerialized> {
       // shared row is [x_t, r_t * h_{t-1}, 1]
       const reset_hidden_row = hidden_state.map((h, unit) => h * reset_gate[unit]);
       const candidate_combined_row = Matrix.from_existing([[...input_row, ...reset_hidden_row, 1]]);
-      const candidate_gate_preactivation = candidate_combined_row.multiply(this.candidate_gate_weights).arr[0];
+      const candidate_gate_preactivation = candidate_combined_row.multiply(this.candidate_gate_weights).row(0);
       candidate_gate_preactivations.push(Matrix.from_existing([candidate_gate_preactivation]));
 
       const candidate_gate = tanh.forward(candidate_gate_preactivation);
@@ -131,6 +134,19 @@ export class GRULayer extends Layer<GRULayerSerialized> {
     this.candidate_gate_weights = candidate_gate;
   }
 
+  accept_inplace(optimizer: Optimizer, changes: Patch) {
+    if (changes instanceof GRULayerPatch == false) throw new Error("Incorrect class");
+    optimizer.step_pairs_inplace(this, [
+      [this.reset_gate_weights, changes.reset_gate_updates],
+      [this.update_gate_weights, changes.update_gate_updates],
+      [this.candidate_gate_weights, changes.candidate_gate_updates],
+    ]);
+  }
+
+  make_patch(gradients: Matrix[]) {
+    return new GRULayerPatch(gradients[0], gradients[1], gradients[2]);
+  }
+
   get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
     if (error instanceof Tensor3D == false || propogation_output instanceof GRULayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
@@ -157,21 +173,21 @@ export class GRULayer extends Layer<GRULayerSerialized> {
 
     // gradient carried back through the recurrence: hidden_carry is dL/dh_{t-1}
     // from the step behind the current one
-    let hidden_carry = Matrix.init(1, num_hidden).arr[0];
+    let hidden_carry: ArrayLike<number> = new Array<number>(num_hidden).fill(0);
 
     for (let step_index = num_steps - 1; step_index >= 0; step_index--) {
-      const error_step = error.matrix[step_index].arr[0];
-      const input_row = input_steps[step_index].arr[0];
-      const previous_hidden_state = step_index > 0 ? hidden_states[step_index - 1].arr[0] : null;
+      const error_step = error.matrix[step_index].row(0);
+      const input_row = input_steps[step_index].row(0);
+      const previous_hidden_state = step_index > 0 ? hidden_states[step_index - 1].row(0) : null;
 
       // recompute each gate value from its stored pre-activation
-      const reset_gate = sigmoid.forward(reset_gate_preactivations[step_index].arr[0]);
-      const update_gate = sigmoid.forward(update_gate_preactivations[step_index].arr[0]);
-      const candidate_gate = tanh.forward(candidate_gate_preactivations[step_index].arr[0]);
+      const reset_gate = sigmoid.forward(reset_gate_preactivations[step_index].row(0));
+      const update_gate = sigmoid.forward(update_gate_preactivations[step_index].row(0));
+      const candidate_gate = tanh.forward(candidate_gate_preactivations[step_index].row(0));
 
-      const reset_gate_preactivation_gradient = Matrix.init(1, num_hidden).arr[0];
-      const update_gate_preactivation_gradient = Matrix.init(1, num_hidden).arr[0];
-      const candidate_gate_preactivation_gradient = Matrix.init(1, num_hidden).arr[0];
+      const reset_gate_preactivation_gradient = new Array<number>(num_hidden).fill(0);
+      const update_gate_preactivation_gradient = new Array<number>(num_hidden).fill(0);
+      const candidate_gate_preactivation_gradient = new Array<number>(num_hidden).fill(0);
 
       for (let unit = 0; unit < num_hidden; unit++) {
         const previous_state = previous_hidden_state ? previous_hidden_state[unit] : 0;
@@ -228,11 +244,15 @@ export class GRULayer extends Layer<GRULayerSerialized> {
 
       const input_gradients = Matrix.init(1, num_input);
       for (let unit = 0; unit < num_input; unit++)
-        input_gradients.arr[0][unit] = this.gradient_through_gates(
+        input_gradients.set(
+          0,
           unit,
-          reset_gate_preactivation_gradient,
-          update_gate_preactivation_gradient,
-          candidate_gate_preactivation_gradient,
+          this.gradient_through_gates(
+            unit,
+            reset_gate_preactivation_gradient,
+            update_gate_preactivation_gradient,
+            candidate_gate_preactivation_gradient,
+          ),
         );
 
       // dL/dh_{t-1}: the update gate blends h_{t-1} straight into h_t, so the
@@ -241,18 +261,21 @@ export class GRULayer extends Layer<GRULayerSerialized> {
       // gate's hidden block is extra-scaled by the reset gate because it saw
       // r_t * h_{t-1}
       const hidden_state_gradients = Matrix.init(1, num_hidden);
+      const reset_w = this.reset_gate_weights.data;
+      const update_w = this.update_gate_weights.data;
       for (let unit = 0; unit < num_hidden; unit++) {
         const hidden_gradient = error_step[unit] + hidden_carry[unit];
         let gradient = hidden_gradient * update_gate[unit];
+        const row_off = (num_input + unit) * num_hidden;
         for (let other_unit = 0; other_unit < num_hidden; other_unit++) {
-          gradient += reset_gate_preactivation_gradient[other_unit] * this.reset_gate_weights.arr[num_input + unit][other_unit];
-          gradient += update_gate_preactivation_gradient[other_unit] * this.update_gate_weights.arr[num_input + unit][other_unit];
+          gradient += reset_gate_preactivation_gradient[other_unit] * reset_w[row_off + other_unit];
+          gradient += update_gate_preactivation_gradient[other_unit] * update_w[row_off + other_unit];
         }
         gradient += reset_gate[unit] * this.candidate_gate_hidden_gradient(unit, candidate_gate_preactivation_gradient);
-        hidden_state_gradients.arr[0][unit] = gradient;
+        hidden_state_gradients.set(0, unit, gradient);
       }
 
-      hidden_carry = hidden_state_gradients.arr[0];
+      hidden_carry = hidden_state_gradients.row(0);
       new_error_steps[step_index] = input_gradients;
     }
 
@@ -266,33 +289,39 @@ export class GRULayer extends Layer<GRULayerSerialized> {
   // row, accumulated into that gate's update matrix
   private accumulate_gate_updates(
     gate_updates: Matrix,
-    gate_preactivation_gradient: number[],
-    input_row: number[],
-    hidden_row: number[] | null,
+    gate_preactivation_gradient: ArrayLike<number>,
+    input_row: ArrayLike<number>,
+    hidden_row: ArrayLike<number> | null,
   ) {
     const num_input = this.input_size;
     const num_hidden = this.hidden_size;
+    const cols = gate_updates.cols;
+    const d = gate_updates.data;
 
     for (let unit = 0; unit < num_hidden; unit++) {
       const gate_gradient = gate_preactivation_gradient[unit];
 
       for (let input_index = 0; input_index < num_input; input_index++)
-        gate_updates.arr[input_index][unit] += input_row[input_index] * gate_gradient;
+        d[input_index * cols + unit] += input_row[input_index] * gate_gradient;
       for (let hidden_index = 0; hidden_index < num_hidden; hidden_index++)
-        gate_updates.arr[num_input + hidden_index][unit] += (hidden_row ? hidden_row[hidden_index] : 0) * gate_gradient;
-      gate_updates.arr[num_input + num_hidden][unit] += gate_gradient;
+        d[(num_input + hidden_index) * cols + unit] += (hidden_row ? hidden_row[hidden_index] : 0) * gate_gradient;
+      d[(num_input + num_hidden) * cols + unit] += gate_gradient;
     }
   }
 
   // the gradient flowing to one hidden row of the candidate gate's weight
   // block: candidate_preactivation_gradient · W_n[hidden row]
-  private candidate_gate_hidden_gradient(unit: number, candidate_gate_preactivation_gradient: number[]): number {
+  private candidate_gate_hidden_gradient(
+    unit: number,
+    candidate_gate_preactivation_gradient: ArrayLike<number>,
+  ): number {
     const num_hidden = this.hidden_size;
-    const row = this.candidate_gate_weights.arr[this.input_size + unit];
+    const row_off = (this.input_size + unit) * num_hidden;
+    const row = this.candidate_gate_weights.data;
 
     let gradient = 0;
     for (let other_unit = 0; other_unit < num_hidden; other_unit++)
-      gradient += candidate_gate_preactivation_gradient[other_unit] * row[other_unit];
+      gradient += candidate_gate_preactivation_gradient[other_unit] * row[row_off + other_unit];
     return gradient;
   }
 
@@ -300,22 +329,43 @@ export class GRULayer extends Layer<GRULayerSerialized> {
   // gates: each gate contributes (gate_preactivation_gradient · gate_row)
   private gradient_through_gates(
     weight_row_index: number,
-    reset_gate_preactivation_gradient: number[],
-    update_gate_preactivation_gradient: number[],
-    candidate_gate_preactivation_gradient: number[],
+    reset_gate_preactivation_gradient: ArrayLike<number>,
+    update_gate_preactivation_gradient: ArrayLike<number>,
+    candidate_gate_preactivation_gradient: ArrayLike<number>,
   ) {
     const num_hidden = this.hidden_size;
     let gradient = 0;
+    const rw = this.reset_gate_weights.data;
+    const uw = this.update_gate_weights.data;
+    const cw = this.candidate_gate_weights.data;
+    const row_off = weight_row_index * num_hidden;
     for (let unit = 0; unit < num_hidden; unit++) {
-      gradient += reset_gate_preactivation_gradient[unit] * this.reset_gate_weights.arr[weight_row_index][unit];
-      gradient += update_gate_preactivation_gradient[unit] * this.update_gate_weights.arr[weight_row_index][unit];
-      gradient += candidate_gate_preactivation_gradient[unit] * this.candidate_gate_weights.arr[weight_row_index][unit];
+      gradient += reset_gate_preactivation_gradient[unit] * rw[row_off + unit];
+      gradient += update_gate_preactivation_gradient[unit] * uw[row_off + unit];
+      gradient += candidate_gate_preactivation_gradient[unit] * cw[row_off + unit];
     }
     return gradient;
   }
 
   get_params() {
     return { input_size: this.input_size, hidden_size: this.hidden_size };
+  }
+
+  param_matrices(): Matrix[] {
+    return [this.reset_gate_weights, this.update_gate_weights, this.candidate_gate_weights];
+  }
+
+  set_param_matrices(ms: Matrix[]) {
+    this.reset_gate_weights = ms[0];
+    this.update_gate_weights = ms[1];
+    this.candidate_gate_weights = ms[2];
+  }
+
+  accumulate_gradients(patch: Patch, accum: Matrix[]) {
+    if (patch instanceof GRULayerPatch == false) throw new Error("Not GRULayerPatch");
+    accum[0].add_into(patch.reset_gate_updates);
+    accum[1].add_into(patch.update_gate_updates);
+    accum[2].add_into(patch.candidate_gate_updates);
   }
 
   to_json(): GRULayerSerialized {
@@ -370,6 +420,13 @@ export class GRULayerPatch extends Patch {
       this.update_gate_updates.add(other.update_gate_updates),
       this.candidate_gate_updates.add(other.candidate_gate_updates),
     );
+  }
+
+  add_into(other: Patch) {
+    if (other instanceof GRULayerPatch == false) throw new Error("Not GRULayerPatch");
+    this.reset_gate_updates.add_into(other.reset_gate_updates);
+    this.update_gate_updates.add_into(other.update_gate_updates);
+    this.candidate_gate_updates.add_into(other.candidate_gate_updates);
   }
 
   scale(factor: number) {

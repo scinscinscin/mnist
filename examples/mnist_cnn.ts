@@ -5,7 +5,7 @@ import { fisher_yates, load_mnist_square } from "./utils/load_mnist";
 import { create_seed, mulberry32 } from "../src/utils/rng";
 import { NeuralNetwork, TrainingConfig } from "../src/network";
 import { ClassificationCrossEntropy1D } from "../src/loss/classification_1d";
-import { parse_options } from "./common";
+import { parse_options, to_base_config } from "./common";
 import { AdamW } from "../src/loss/adamw";
 
 const seed = create_seed(32);
@@ -31,8 +31,6 @@ nn.add_layer(
 nn.describe({ rows: 28, columns: 28, channels: 1 });
 
 const learning_rate = new AdamW();
-const batch_size = 32;
-const max_epochs = 100;
+const config: TrainingConfig = { ...to_base_config(opts), learning_rate, best_weights: "weights_cnn_best.json" };
 
-const config: TrainingConfig = { max_epochs, batch_size, learning_rate, best_weights: "weights_cnn_best.json" };
-nn.train(shuffled_training, config).save("weights_cnn.json", { best: true });
+nn.train(shuffled_training, config).then(() => nn.save("weights_cnn.json", { best: true }));

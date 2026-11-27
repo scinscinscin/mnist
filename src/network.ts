@@ -2,6 +2,7 @@ import { Matrix } from "./matrix";
 import fs from "node:fs";
 import type { Optimizer } from "./loss/adamw";
 import { tqdm } from "./utils/tqdm";
+import { ParallelTrainer } from "./parallel";
 
 export type Sample = { input: Tensor; label: Tensor };
 
@@ -27,6 +28,14 @@ export type TrainingConfig = {
   learning_rate?: number | Optimizer;
   benchmark_every?: number;
   best_weights?: string;
+  /**
+   * Opt-in data-parallel training: split each mini-batch across this many
+   * worker threads. The workers read the shared weights and write per-worker
+   * gradient regions in shared memory; the main thread combines the gradients
+   * in a fixed order and applies the optimizer, so running with the same
+   * worker count is deterministic. Omit or 0 for serial training.
+   */
+  parallel?: number;
 };
 
 export type SerializedLayer = {
@@ -128,13 +137,20 @@ export class NeuralNetwork {
     const layers = raw?.layers;
     if (layers == null || Array.isArray(layers) == false) throw new Error(`${file} is not a valid weights file`);
 
+    return NeuralNetwork.from_serialized(loss_fn, layers as SerializedLayer[]);
+  }
+
+  // Build a network from in-memory serialized layer data (the same shape that
+  // write/serialize produce). The parallel workers use this to rebuild the
+  // architecture on their side before pointing their parameters at the shared
+  // buffer.
+  static from_serialized(loss_fn: Benchmarker, layers: SerializedLayer[]): NeuralNetwork {
     const nn = new NeuralNetwork(loss_fn);
-    for (const data of layers as SerializedLayer[]) {
+    for (const data of layers) {
       const factory = layer_factories.get(data.type);
       if (factory == null) throw new Error(`No layer factory registered for type "${data.type}"; import its module`);
       nn.layers.push(factory(data));
     }
-
     return nn;
   }
 
@@ -169,19 +185,27 @@ export class NeuralNetwork {
       for (let sample_index = 0; sample_index < chunk.length; sample_index++) {
         const sample = chunk[sample_index];
 
-        progress.update(
-          { current: batch_index + 1, total: total_batches },
-          { current: sample_index + 1, total: chunk.length },
-          batch_loss,
-        );
-
         const pred = this.forward(sample.input);
         batch_loss += this.loss_fn.compute_loss(sample.label, pred.final);
 
         const sample_update = this.get_updates(sample.label, pred);
-        if (cumulative_patches == null) cumulative_patches = sample_update;
-        else cumulative_patches = cumulative_patches.map((patch, k) => patch.add(sample_update[k]));
+        if (cumulative_patches == null) {
+          // The first sample's patch becomes the accumulator; the rest are
+          // added in-place to avoid a fresh gradient matrix per sample.
+          cumulative_patches = sample_update;
+        } else {
+          for (let k = 0; k < cumulative_patches.length; k++) cumulative_patches[k].add_into(sample_update[k]);
+        }
       }
+
+      // Render once per batch (not per sample): process.stdout.write is
+      // synchronous against a TTY, so per-sample updates added up to a
+      // non-trivial fraction of epoch time.
+      progress.update(
+        { current: batch_index + 1, total: total_batches },
+        { current: b + chunk.length, total: samples.length },
+        batch_loss,
+      );
 
       // get_updates returns updates in reverse order (last layer first), so reverse
       // before zipping onto this.layers (first layer first).
@@ -205,7 +229,11 @@ export class NeuralNetwork {
   }
 
   trained_best_weights: { file: string; acc: number } | null = null;
-  train(samples: Sample[], config?: TrainingConfig) {
+  train(samples: Sample[], config?: TrainingConfig): Promise<this> {
+    // Data-parallel path: returns a promise; the serial path below stays
+    // synchronous and returns `this` so existing call sites keep working.
+    if (config?.parallel) return this.train_parallel(samples, config);
+
     const max_epochs = config?.max_epochs ?? 100;
     const benchmark_every = config?.benchmark_every ?? 10;
     const best_weights = config?.best_weights;
@@ -227,6 +255,42 @@ export class NeuralNetwork {
           console.log(`Best weights (accuracy ${figures.toFixed(1)}% at epoch ${i}) saved to ${best_weights}`);
         }
       }
+    }
+
+    return Promise.resolve(this);
+  }
+
+  /**
+   * Data-parallel counterpart of the serial epoch loop. Weights live in a
+   * shared buffer the workers read; gradients are combined in a fixed order
+   * and the optimizer is applied on the main thread, so a given worker count
+   * is deterministic. Returns a promise (the serial path is synchronous).
+   */
+  private async train_parallel(samples: Sample[], config: TrainingConfig): Promise<this> {
+    const max_epochs = config.max_epochs ?? 100;
+    const benchmark_every = config.benchmark_every ?? 10;
+    const best_weights = config.best_weights;
+    let last_overall_pct = null as number | null;
+    let best_pct = -1;
+
+    const trainer = await ParallelTrainer.create(this, config.parallel as number, samples);
+    try {
+      for (let i = 0; i <= max_epochs; i++) {
+        await trainer.runEpoch(i, config);
+
+        if (i % benchmark_every == 0) {
+          const figures = this.loss_fn.benchmark(this);
+          if (last_overall_pct == null || last_overall_pct <= figures) last_overall_pct = figures;
+          if (best_weights != null && figures > best_pct) {
+            best_pct = figures;
+            this.write(best_weights);
+            this.trained_best_weights = { file: best_weights, acc: figures };
+            console.log(`Best weights (accuracy ${figures.toFixed(1)}% at epoch ${i}) saved to ${best_weights}`);
+          }
+        }
+      }
+    } finally {
+      trainer.dispose();
     }
 
     return this;
@@ -256,8 +320,53 @@ export abstract class Layer<JSONFormat = any> {
   // matching patch, so the optimizer stays layer-agnostic.
   abstract accept(optimizer: Optimizer, patch: Patch): void;
 
+  // In-place variant of accept: apply the optimizer's update directly into
+  // this layer's weight matrices (whose data buffer may be shared memory)
+  // instead of reassigning new matrices.
+  accept_inplace(optimizer: Optimizer, patch: Patch): void {
+    throw new Error(`${this.type} does not support parallel training (no accept_inplace)`);
+  }
+
+  // Build a Patch from gradient matrices (one per parameter, in
+  // param_matrices order). The parallel main thread uses this to reconstruct
+  // a batch's averaged gradients from the shared gradient buffer.
+  make_patch(_gradients: Matrix[]): Patch {
+    throw new Error(`${this.type} does not support parallel training (no make_patch)`);
+  }
+
   abstract to_json(): JSONFormat;
   abstract describe(c: Description): { next: Description; str: string };
+
+  /**
+   * The layer's trainable parameter matrices in a deterministic order. Layers
+   * with no parameters (pooling, flatten) return an empty list. Used by
+   * parallel training to lay out every parameter in a single shared buffer.
+   * A layer that has parameters but does not implement this throws, so an
+   * unsupported architecture fails loudly instead of silently training with
+   * unshared weights.
+   */
+  param_matrices(): Matrix[] {
+    throw new Error(`${this.type} does not support parallel training (no param_matrices)`);
+  }
+
+  /**
+   * Replace the layer's parameter matrices in place with the given ones (same
+   * order and count as param_matrices). Parallel workers use this to point
+   * their local copy of the layer at the shared buffer.
+   */
+  set_param_matrices(_ms: Matrix[]): void {
+    throw new Error(`${this.type} does not support parallel training (no set_param_matrices)`);
+  }
+
+  /**
+   * Accumulate this sample's gradient patch into the running accumulators
+   * (one Matrix per parameter, in param_matrices order, zero-initialized by
+   * the caller). Parallel workers use this to sum gradients over their shard
+   * of a batch without allocating a fresh gradient matrix per sample.
+   */
+  accumulate_gradients(_patch: Patch, _accum: Matrix[]): void {
+    throw new Error(`${this.type} does not support parallel training (no accumulate_gradients)`);
+  }
 }
 
 export abstract class LayerPropogationOutput {
@@ -266,6 +375,8 @@ export abstract class LayerPropogationOutput {
 
 export abstract class Patch {
   abstract add(p: Patch): Patch;
+  // In-place variant of add: accumulate `p` into `this` without allocating.
+  abstract add_into(p: Patch): void;
   abstract scale(c: number): Patch;
 }
 
@@ -273,6 +384,8 @@ export class NoopPatch extends Patch {
   add() {
     return this;
   }
+
+  add_into() {}
 
   scale() {
     return this;

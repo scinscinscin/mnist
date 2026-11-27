@@ -15,7 +15,7 @@ export function load_mnist(path = "./datasets/mnist/mnist_train.csv"): Sample[] 
 
     const input = Matrix.from_existing([parts.slice(1).map((p) => Number(p) / 255)]);
     const label = Matrix.init(1, 10);
-    label.arr[0][Number(parts[0])] = 1;
+    label.set(0, Number(parts[0]), 1);
 
     samples.push({ input: new Tensor2D(input), label: new Tensor2D(label) });
   }
@@ -44,7 +44,7 @@ export function load_mnist_square(path = "./datasets/mnist/mnist_train.csv", dim
       ),
     );
     const label = Matrix.init(1, 10);
-    label.arr[0][Number(parts[0])] = 1;
+    label.set(0, Number(parts[0]), 1);
 
     samples.push({ input: new Tensor3D([input]), label: new Tensor2D(label) });
   }

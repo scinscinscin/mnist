@@ -1,5 +1,7 @@
 export type Activation1D = {
-  forward: (x: number[]) => number[];
+  // Accepts any number array (number[] or a Float64Array view) so callers can
+  // pass zero-copy row views without materializing.
+  forward: (x: ArrayLike<number>) => number[];
   backward: (x: number) => number;
   id: string;
 };
@@ -7,7 +9,11 @@ export type Activation1D = {
 const _sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
 export const sigmoid: Activation1D = {
   id: "sigmoid_1d",
-  forward: (nums) => nums.map(_sigmoid),
+  forward: (nums) => {
+    const out = new Array<number>(nums.length);
+    for (let i = 0; i < nums.length; i++) out[i] = _sigmoid(nums[i]);
+    return out;
+  },
   backward: (x) => {
     const d = _sigmoid(x);
     return d * (1 - d);
@@ -16,7 +22,11 @@ export const sigmoid: Activation1D = {
 
 export const tanh: Activation1D = {
   id: "tanh_1d",
-  forward: (nums) => nums.map(Math.tanh),
+  forward: (nums) => {
+    const out = new Array<number>(nums.length);
+    for (let i = 0; i < nums.length; i++) out[i] = Math.tanh(nums[i]);
+    return out;
+  },
   backward: (x) => {
     const d = Math.tanh(x);
     return 1 - d * d;
@@ -25,7 +35,11 @@ export const tanh: Activation1D = {
 
 export const relu: Activation1D = {
   id: "relu_1d",
-  forward: (nums) => nums.map((x) => (x > 0 ? x : 0)),
+  forward: (nums) => {
+    const out = new Array<number>(nums.length);
+    for (let i = 0; i < nums.length; i++) out[i] = nums[i] > 0 ? nums[i] : 0;
+    return out;
+  },
   backward: (x) => (x > 0 ? 1 : 0),
 };
 
@@ -35,11 +49,18 @@ export const relu: Activation1D = {
 // (activation - label), so no extra activation derivative is needed.
 export const softmax: Activation1D = {
   id: "softmax_1d",
-  forward: function softmax_row(row: number[]): number[] {
-    const max = Math.max(...row);
-    const exps = row.map((v) => Math.exp(v - max));
-    const sum = exps.reduce((a, b) => a + b, 0);
-    return exps.map((v) => v / sum);
+  forward: function softmax_row(row: ArrayLike<number>): number[] {
+    let max = -Infinity;
+    for (let i = 0; i < row.length; i++) if (row[i] > max) max = row[i];
+    const exps = new Array<number>(row.length);
+    let sum = 0;
+    for (let i = 0; i < row.length; i++) {
+      exps[i] = Math.exp(row[i] - max);
+      sum += exps[i];
+    }
+    const out = new Array<number>(row.length);
+    for (let i = 0; i < row.length; i++) out[i] = exps[i] / sum;
+    return out;
   },
   backward: () => 1,
 };
