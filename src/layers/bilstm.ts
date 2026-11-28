@@ -145,6 +145,11 @@ export class BiLSTMLayer extends Layer<BiLSTMLayerSerialized> {
     return { input_size: this.input_size, hidden_size: this.hidden_size };
   }
 
+  get_number_parameters() {
+    // the two directions own separate LSTMLayers with separate weights
+    return this.forward_lstm.get_number_parameters() + this.backward_lstm.get_number_parameters();
+  }
+
   param_matrices(): Matrix[] {
     return [...this.forward_lstm.param_matrices(), ...this.backward_lstm.param_matrices()];
   }

@@ -140,6 +140,10 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
     return { input: this.input, output: this.output };
   }
 
+  get_number_parameters() {
+    return this.matrix.rows * this.matrix.cols;
+  }
+
   param_matrices(): Matrix[] {
     return [this.matrix];
   }

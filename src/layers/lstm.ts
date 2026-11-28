@@ -358,6 +358,16 @@ export class LSTMLayer extends Layer<LSTMLayerSerialized> {
     return { input_size: this.input_size, hidden_size: this.hidden_size };
   }
 
+  get_number_parameters() {
+    // one (input_size + hidden_size + 1) x hidden_size matrix per gate
+    return (
+      this.input_gate_weights.rows * this.input_gate_weights.cols +
+      this.forget_gate_weights.rows * this.forget_gate_weights.cols +
+      this.candidate_gate_weights.rows * this.candidate_gate_weights.cols +
+      this.output_gate_weights.rows * this.output_gate_weights.cols
+    );
+  }
+
   param_matrices(): Matrix[] {
     return [
       this.input_gate_weights,

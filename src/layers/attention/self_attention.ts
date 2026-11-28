@@ -263,6 +263,16 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
     return { input_size: this.input_size, d: this.head_dim, n: this.head_count };
   }
 
+  get_number_parameters() {
+    let count = this.W_o.rows * this.W_o.cols;
+    for (let h = 0; h < this.head_count; h++) {
+      count += this.W_q[h].rows * this.W_q[h].cols;
+      count += this.W_k[h].rows * this.W_k[h].cols;
+      count += this.W_v[h].rows * this.W_v[h].cols;
+    }
+    return count;
+  }
+
   // order matches accept's pair order: per head (W_q, W_k, W_v), then W_o
   param_matrices(): Matrix[] {
     const flat = [] as Matrix[];

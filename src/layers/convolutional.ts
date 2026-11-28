@@ -253,6 +253,12 @@ export class ConvolutionalLayer extends Layer<ConvolutionalLayerSerialized> {
     };
   }
 
+  get_number_parameters() {
+    let count = this.bias.rows * this.bias.cols;
+    for (const kernel of this.kernels) for (const k of kernel) count += k.rows * k.cols;
+    return count;
+  }
+
   // order: kernels flattened oc-major (matching accept's pair order), then bias
   param_matrices(): Matrix[] {
     const flat = [] as Matrix[];
@@ -479,6 +485,10 @@ export class MaxPoolingLayer extends Layer<MaxPoolingLayerSerialized> {
     return { rows: this.rows, cols: this.cols, stride: this.stride };
   }
 
+  get_number_parameters() {
+    return 0;
+  }
+
   param_matrices(): Matrix[] {
     return [];
   }
@@ -624,6 +634,10 @@ export class AveragePoolingLayer extends Layer<AveragePoolingLayerSerialized> {
     return { rows: this.rows, cols: this.cols, stride: this.stride };
   }
 
+  get_number_parameters() {
+    return 0;
+  }
+
   param_matrices(): Matrix[] {
     return [];
   }
@@ -742,6 +756,10 @@ export class FlattenLayer extends Layer<FlattenLayerLayerSerialized> {
 
   get_params() {
     return { rows: this.rows, cols: this.cols, channels: this.channels };
+  }
+
+  get_number_parameters() {
+    return 0;
   }
 
   param_matrices(): Matrix[] {

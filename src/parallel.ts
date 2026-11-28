@@ -302,8 +302,8 @@ export class ParallelTrainer {
     });
   }
 
-  /** Run one epoch data-parallel. Returns the average loss (like run_epoch). */
-  async runEpoch(epoch_index: number, config: TrainingConfig): Promise<number> {
+  /** Run one epoch data-parallel. Returns [loss, time] like run_epoch. */
+  async runEpoch(epoch_index: number, config: TrainingConfig): Promise<readonly [number, number]> {
     const batch_size = config.batch_size ?? 32;
     const lr = config.learning_rate;
     if (lr == null || typeof lr === "number") {
@@ -364,9 +364,9 @@ export class ParallelTrainer {
       count += len;
     }
 
-    const ret = total_loss / count;
-    progress.finish(ret);
-    return ret;
+    const epoch_loss = total_loss / count;
+    const time = progress.finish(epoch_loss);
+    return [epoch_loss, time] as const;
   }
 
   dispose() {

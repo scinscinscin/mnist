@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Training History Comparison</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #1a1e26;
+    --border: #2a3040;
+    --text: #e6e9ef;
+    --muted: #8b93a7;
+    --accent: #4f9cf9;
+    --good: #34d399;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 24px 16px 48px;
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; font-weight: 600; text-align: center; }
+  h2 { margin: 0 0 12px; font-size: 0.95rem; font-weight: 600; color: var(--muted); }
+  .subtitle { color: var(--muted); font-size: 0.85rem; margin: 0 0 20px; text-align: center; }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px;
+  }
+  .dropzone {
+    border: 2px dashed var(--border);
+    border-radius: 12px;
+    padding: 28px 20px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+  .dropzone.drag { border-color: var(--accent); background: rgba(79, 156, 249, 0.08); color: var(--text); }
+  .dropzone strong { color: var(--text); }
+  .dropzone code { color: var(--accent); font-size: 0.82em; }
+  #file-input { display: none; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    background: #10141b;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 4px 6px 4px 10px;
+    font-size: 0.8rem;
+  }
+  .chip .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .chip button {
+    background: none;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 0.72rem;
+    padding: 2px 4px;
+    border-radius: 4px;
+    line-height: 1;
+  }
+  .chip button:hover { color: var(--text); background: #1e2430; }
+  .chip.off { opacity: 0.45; }
+  .chip-note { color: var(--muted); font-size: 0.8rem; }
+  .ctl-right { display: flex; gap: 12px; align-items: center; font-size: 0.82rem; color: var(--muted); }
+  .ctl-right label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  button.link {
+    background: #39415a;
+    border: none;
+    color: var(--text);
+    font-size: 0.78rem;
+    padding: 5px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  button.link:hover { filter: brightness(1.15); }
+  canvas.chart { width: 100%; height: 280px; display: block; }
+  canvas.chart.tall { height: 320px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+  th, td { padding: 8px 12px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 0.78rem; }
+  th:first-child, td:first-child { text-align: left; }
+  tr:last-child td { border-bottom: none; }
+  td.best { color: var(--good); font-weight: 700; }
+  tr.off td { opacity: 0.4; }
+  td .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: -1px; }
+  #status { font-size: 0.8rem; color: var(--muted); margin-top: 10px; text-align: left; }
+  #status.error { color: #f87171; }
+  #tooltip {
+    position: fixed;
+    pointer-events: none;
+    background: #0b0e13;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 0.75rem;
+    z-index: 10;
+    display: none;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+    min-width: 150px;
+  }
+  .tt-head { color: var(--muted); margin-bottom: 5px; font-weight: 600; }
+  .tt-row { display: flex; align-items: center; gap: 6px; margin-top: 3px; }
+  .tt-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .tt-val { margin-left: auto; font-weight: 600; padding-left: 12px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div>
+      <h1>Training History Comparison</h1>
+      <p class="subtitle">
+        Upload one or more training-history JSON files to compare models side by side.<br>
+        Tip: serve this folder (e.g. <code>python3 -m http.server</code>) so it can auto-load <code>fcn_training_history.json</code>.
+      </p>
+    </div>
+
+    <div class="dropzone" id="dropzone">
+      <strong>Drop training-history JSON files here</strong> or click to browse<br>
+      <span id="dropzone-note">Multiple files at once are supported.</span>
+      <input type="file" id="file-input" accept=".json,application/json" multiple>
+    </div>
+
+    <div class="panel controls">
+      <div class="legend" id="legend"></div>
+      <div class="ctl-right">
+        <label><input type="checkbox" id="log-scale"> log scale (loss)</label>
+        <button class="link" id="remove-all">Remove all</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Loss</h2>
+      <canvas class="chart tall" id="chart-loss"></canvas>
+    </div>
+
+    <div class="grid2">
+      <div class="panel">
+        <h2>Accuracy</h2>
+        <canvas class="chart" id="chart-accuracy"></canvas>
+      </div>
+      <div class="panel">
+        <h2>Precision</h2>
+        <canvas class="chart" id="chart-precision"></canvas>
+      </div>
+      <div class="panel">
+        <h2>Recall</h2>
+        <canvas class="chart" id="chart-recall"></canvas>
+      </div>
+      <div class="panel">
+        <h2>F1 score</h2>
+        <canvas class="chart" id="chart-f1"></canvas>
+      </div>
+      <div class="panel">
+        <h2>Epoch time (ms)</h2>
+        <canvas class="chart" id="chart-time"></canvas>
+      </div>
+    </div>
+
+    <div class="panel" id="table-panel" style="display: none;">
+      <h2>Summary (per model)</h2>
+      <div class="table-wrap">
+        <table id="table"></table>
+      </div>
+    </div>
+
+    <div id="status">No files loaded yet. Drag &amp; drop or browse for <code>*_training_history.json</code> files.</div>
+  </div>
+
+  <div id="tooltip"></div>
+
+<script>
+// ===========================================================================
+// Training history comparison
+//
+// Accepts JSON files shaped like fcn_training_history.json:
+//
+//   {
+//     "epoch":      [ { "loss": number, "time": ms }, ... ],
+//     "benchmarks": [ { "epoch": n, "stats": { "accuracy", "precision", "recall", "f1" } }, ... ]
+//   }
+//
+// Any number of files can be loaded and compared: each file becomes one
+// colored series on every chart. No external dependencies; charts are plain
+// canvas with a hover crosshair + tooltip.
+// ===========================================================================
+
+const PALETTE = [
+  "#4f9cf9", "#f59e0b", "#10b981", "#f472b6", "#a78bfa",
+  "#f87171", "#38bdf8", "#facc15", "#34d399", "#fb7185",
+];
+
+const METRICS = ["accuracy", "precision", "recall", "f1"];
+
+const state = { models: [], colorCount: 0, logLoss: false };
+let nextId = 1;
+
+const legendEl = document.getElementById("legend");
+const statusEl = document.getElementById("status");
+const tableEl = document.getElementById("table");
+const tablePanelEl = document.getElementById("table-panel");
+const tooltipEl = document.getElementById("tooltip");
+const fileInput = document.getElementById("file-input");
+const dropzoneEl = document.getElementById("dropzone");
+const logScaleEl = document.getElementById("log-scale");
+
+// ----- data model ----------------------------------------------------------
+
+// parse a raw JSON value into a normalized history. Throws on bad shape.
+function parseHistory(json, fallbackName) {
+  if (typeof json !== "object" || json === null || Array.isArray(json))
+    throw new Error("expected a JSON object");
+  const rawEpochs = json.epoch;
+  if (!Array.isArray(rawEpochs) || rawEpochs.length === 0)
+    throw new Error('missing or empty "epoch" array');
+
+  const epochs = [];
+  rawEpochs.forEach((e, i) => {
+    if (typeof e === "number") {
+      epochs.push({ epoch: i, loss: e, time: null });
+    } else if (typeof e === "object" && e !== null) {
+      const loss = typeof e.loss === "number" ? e.loss : null;
+      const time = ["time", "ms", "duration"].map((k) => e[k]).find((v) => typeof v === "number") ?? null;
+      const epoch = typeof e.epoch === "number" ? e.epoch : i;
+      if (loss !== null) epochs.push({ epoch, loss, time });
+    }
+  });
+  if (epochs.length === 0) throw new Error('no entries in "epoch" carry a numeric "loss"');
+
+  const benchMap = new Map();
+  if (Array.isArray(json.benchmarks)) {
+    for (const b of json.benchmarks) {
+      if (typeof b?.epoch === "number" && typeof (b.stats ?? b) === "object")
+        benchMap.set(b.epoch, b.stats ?? b);
+    }
+  }
+
+  return { name: typeof json.name === "string" && json.name ? json.name : fallbackName, epochs, benchMap };
+}
+
+function uniqueName(base) {
+  const taken = new Set(state.models.map((m) => m.name));
+  if (!taken.has(base)) return base;
+  let i = 2;
+  while (taken.has(`${base} (${i})`)) i++;
+  return `${base} (${i})`;
+}
+
+function addModel(json, fallbackName) {
+  const parsed = parseHistory(json, fallbackName);
+  state.models.push({
+    id: nextId++,
+    name: uniqueName(parsed.name),
+    color: PALETTE[state.colorCount++ % PALETTE.length],
+    epochs: parsed.epochs,
+    benchMap: parsed.benchMap,
+    visible: true,
+  });
+  renderAll();
+}
+
+// x/y points of one model for one chart metric
+function seriesFor(model, metric) {
+  if (metric === "loss") return model.epochs.map((e) => ({ x: e.epoch, y: e.loss }));
+  if (metric === "time")
+    return model.epochs.filter((e) => e.time !== null).map((e) => ({ x: e.epoch, y: e.time }));
+  return [...model.benchMap.entries()]
+    .map(([epoch, stats]) => ({ x: epoch, y: stats[metric] }))
+    .filter((p) => typeof p.y === "number")
+    .sort((a, b) => a.x - b.x);
+}
+
+// ----- formatting -----------------------------------------------------------
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function fmtLoss(v) {
+  if (v == null) return "n/a";
+  return v < 0.01 ? v.toExponential(2) : v.toFixed(4);
+}
+function fmtPct(v) { return v == null ? "n/a" : (v * 100).toFixed(1) + "%"; }
+function fmtMs(v) {
+  if (v == null) return "n/a";
+  return v >= 1000 ? (v / 1000).toFixed(2) + " s" : v.toFixed(0) + " ms";
+}
+function fmtValue(v, metric) {
+  if (metric === "time") return fmtMs(v);
+  if (metric === "loss") return fmtLoss(v);
+  return fmtPct(v);
+}
+function fmtAxis(v, metric, isLog) {
+  if (metric === "time") return v >= 1000 ? (v / 1000).toFixed(0) + "s" : v.toFixed(0);
+  if (metric === "loss") {
+    if (v >= 1) return v.toFixed(0);
+    if (v >= 0.01) return v.toFixed(2);
+    return v.toExponential(0);
+  }
+  return (v * 100).toFixed(0) + "%";
+}
+
+// ----- charts ----------------------------------------------------------------
+
+// "nice" linear tick values covering [min, max]
+function niceTicks(min, max, target) {
+  if (min === max) { min -= 1; max += 1; }
+  const rawStep = (max - min) / target;
+  const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+  const norm = rawStep / mag;
+  const step = (norm > 5 ? 10 : norm > 2 ? 5 : norm > 1 ? 2 : 1) * mag;
+  const ticks = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + step * 1e-6; v += step) ticks.push(v);
+  return ticks;
+}
+
+function makeChart(canvas, metric) {
+  const chart = { canvas, ctx: canvas.getContext("2d"), metric, layout: null, hover: null, lastSeries: [] };
+
+  canvas.addEventListener("mousemove", (e) => {
+    if (!chart.layout) return;
+    const rect = canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const { x0, x1, xMax } = chart.layout;
+    if (px < x0 || px > x1) { chart.hover = null; hideTooltip(); drawChart(chart); return; }
+    const xVal = ((px - x0) / Math.max(1, x1 - x0)) * xMax;
+    let best = null, bestD = Infinity;
+    for (const s of chart.lastSeries)
+      for (const p of s.points) {
+        const d = Math.abs(p.x - xVal);
+        if (d < bestD) { bestD = d; best = p.x; }
+      }
+    chart.hover = best !== null ? { epoch: best } : null;
+    drawChart(chart);
+    if (chart.hover) showTooltip(chart, e);
+    else hideTooltip();
+  });
+  canvas.addEventListener("mouseleave", () => { chart.hover = null; hideTooltip(); drawChart(chart); });
+  return chart;
+}
+
+function drawChart(chart) {
+  const { canvas, ctx } = chart;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const series = [];
+  for (const m of state.models) {
+    if (!m.visible) continue;
+    const points = seriesFor(m, chart.metric).filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+    if (points.length) series.push({ model: m, points });
+  }
+  chart.lastSeries = series;
+
+  if (!series.length) {
+    chart.layout = null;
+    ctx.fillStyle = "#8b93a7";
+    ctx.font = "13px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("No data to show", w / 2, h / 2);
+    return;
+  }
+
+  const M = { top: 12, right: 14, bottom: 26, left: 54 };
+  const x0 = M.left, x1 = w - M.right, y0 = M.top, y1 = h - M.bottom;
+  const plotW = x1 - x0, plotH = y1 - y0;
+
+  let xMax = 0;
+  for (const s of series) for (const p of s.points) xMax = Math.max(xMax, p.x);
+  if (xMax === 0) xMax = 1;
+
+  // y domain depends on the metric
+  const isLog = chart.metric === "loss" && state.logLoss;
+  let yMin, yMax;
+  if (chart.metric === "loss") {
+    let lo = Infinity, hi = -Infinity;
+    for (const s of series) for (const p of s.points) { lo = Math.min(lo, p.y); hi = Math.max(hi, p.y); }
+    if (isLog) {
+      lo = Math.max(1e-15, lo);
+      hi = Math.max(hi, lo * 10);
+      yMin = Math.pow(10, Math.floor(Math.log10(lo)));
+      yMax = Math.pow(10, Math.ceil(Math.log10(hi)));
+    } else {
+      const pad = (hi - lo) * 0.06 || hi * 0.1 || 1;
+      yMin = Math.max(0, lo - pad);
+      yMax = hi + pad;
+    }
+  } else if (chart.metric === "time") {
+    let hi = -Infinity;
+    for (const s of series) for (const p of s.points) hi = Math.max(hi, p.y);
+    yMin = 0;
+    yMax = hi * 1.08 || 1;
+  } else {
+    yMin = 0; yMax = 1; // accuracy/precision/recall/f1 are all in [0, 1]
+  }
+
+  const sx = (x) => x0 + (x / xMax) * plotW;
+  const sy = (y) => {
+    if (isLog) {
+      const l = Math.log10(y), lmin = Math.log10(yMin), lmax = Math.log10(yMax);
+      return y1 - ((l - lmin) / (lmax - lmin)) * plotH;
+    }
+    return y1 - ((y - yMin) / (yMax - yMin)) * plotH;
+  };
+  chart.layout = { x0, x1, xMax, y0, y1, sx, sy };
+
+  const xTicks = niceTicks(0, xMax, 8);
+  const yTicks = isLog
+    ? Array.from({ length: Math.floor(Math.log10(yMax)) - Math.ceil(Math.log10(yMin)) + 1 }, (_, i) =>
+        Math.pow(10, Math.ceil(Math.log10(yMin)) + i))
+    : niceTicks(yMin, yMax, 5);
+
+  // grid + tick labels
+  ctx.font = "11px system-ui, sans-serif";
+  ctx.lineWidth = 1;
+  for (const t of yTicks) {
+    const py = sy(t);
+    if (py < y0 - 1 || py > y1 + 1) continue;
+    ctx.strokeStyle = "#232937";
+    ctx.beginPath(); ctx.moveTo(x0, py); ctx.lineTo(x1, py); ctx.stroke();
+    ctx.fillStyle = "#8b93a7";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(fmtAxis(t, chart.metric, isLog), x0 - 6, py);
+  }
+  for (const t of xTicks) {
+    const px = sx(t);
+    if (px < x0 - 1 || px > x1 + 1) continue;
+    ctx.strokeStyle = "#1e232e";
+    ctx.beginPath(); ctx.moveTo(px, y0); ctx.lineTo(px, y1); ctx.stroke();
+    ctx.fillStyle = "#8b93a7";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText(String(Math.round(t)), px, y1 + 6);
+  }
+
+  // series lines + points
+  for (const s of series) {
+    ctx.strokeStyle = s.model.color;
+    ctx.lineWidth = 2;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    s.points.forEach((p, i) => {
+      const px = sx(p.x), py = sy(p.y);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    if (s.points.length <= 150) {
+      ctx.fillStyle = s.model.color;
+      for (const p of s.points) {
+        ctx.beginPath();
+        ctx.arc(sx(p.x), sy(p.y), 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // hover crosshair + markers
+  if (chart.hover?.epoch != null) {
+    const px = sx(chart.hover.epoch);
+    ctx.strokeStyle = "rgba(230, 233, 239, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(px, y0); ctx.lineTo(px, y1); ctx.stroke();
+    ctx.setLineDash([]);
+    for (const s of series) {
+      const p = s.points.find((pt) => pt.x === chart.hover.epoch);
+      if (!p) continue;
+      ctx.beginPath();
+      ctx.arc(sx(p.x), sy(p.y), 4, 0, Math.PI * 2);
+      ctx.fillStyle = s.model.color;
+      ctx.fill();
+      ctx.strokeStyle = "#0f1115";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+  }
+}
+
+function showTooltip(chart, e) {
+  const epoch = chart.hover.epoch;
+  const rows = chart.lastSeries
+    .map((s) => {
+      const p = s.points.find((pt) => pt.x === epoch);
+      if (!p) return null;
+      return `<div class="tt-row"><span class="tt-dot" style="background:${s.model.color}"></span>${escapeHtml(
+        s.model.name
+      )}<span class="tt-val">${fmtValue(p.y, chart.metric)}</span></div>`;
+    })
+    .filter(Boolean)
+    .join("");
+  tooltipEl.innerHTML = `<div class="tt-head">epoch ${epoch}</div>${rows}`;
+  tooltipEl.style.display = "block";
+  const tw = tooltipEl.offsetWidth, th = tooltipEl.offsetHeight;
+  let left = e.clientX + 14, top = e.clientY + 14;
+  if (left + tw > window.innerWidth - 8) left = e.clientX - tw - 14;
+  if (top + th > window.innerHeight - 8) top = e.clientY - th - 14;
+  tooltipEl.style.left = left + "px";
+  tooltipEl.style.top = top + "px";
+}
+
+function hideTooltip() { tooltipEl.style.display = "none"; }
+
+// ----- legend + table ---------------------------------------------------------
+
+function renderLegend() {
+  legendEl.innerHTML = "";
+  if (!state.models.length) {
+    legendEl.innerHTML = '<span class="chip-note">No models loaded yet.</span>';
+    return;
+  }
+  for (const m of state.models) {
+    const chip = document.createElement("span");
+    chip.className = "chip" + (m.visible ? "" : " off");
+    chip.innerHTML = `<span class="dot" style="background:${m.color}"></span>${escapeHtml(m.name)}`;
+
+    const eye = document.createElement("button");
+    eye.textContent = m.visible ? "hide" : "show";
+    eye.title = m.visible ? "Hide this model" : "Show this model";
+    eye.addEventListener("click", () => { m.visible = !m.visible; renderAll(); });
+
+    const rm = document.createElement("button");
+    rm.textContent = "\u2715";
+    rm.title = "Remove this model";
+    rm.addEventListener("click", () => {
+      state.models = state.models.filter((x) => x.id !== m.id);
+      setStatus(`Removed "${m.name}".`);
+      renderAll();
+    });
+
+    chip.append(eye, rm);
+    legendEl.appendChild(chip);
+  }
+}
+
+function modelStats(m) {
+  const losses = m.epochs.map((e) => e.loss).filter((v) => v !== null);
+  const times = m.epochs.map((e) => e.time).filter((v) => v !== null);
+  const bench = [...m.benchMap.entries()].sort((a, b) => a[0] - b[0]);
+  const pick = (k) => bench.map(([, s]) => s[k]).filter((v) => typeof v === "number");
+  const accs = pick("accuracy");
+  const f1s = pick("f1");
+  return {
+    epochs: m.epochs.length,
+    finalLoss: losses.length ? losses[losses.length - 1] : null,
+    bestAcc: accs.length ? Math.max(...accs) : null,
+    finalAcc: accs.length ? accs[accs.length - 1] : null,
+    bestF1: f1s.length ? Math.max(...f1s) : null,
+    finalF1: f1s.length ? f1s[f1s.length - 1] : null,
+    avgTime: times.length ? times.reduce((a, b) => a + b, 0) / times.length : null,
+    totalTime: times.length ? times.reduce((a, b) => a + b, 0) : null,
+  };
+}
+
+function renderTable() {
+  tableEl.innerHTML = "";
+  if (!state.models.length) { tablePanelEl.style.display = "none"; return; }
+  tablePanelEl.style.display = "";
+
+  const rows = state.models.map((m) => ({ m, st: modelStats(m) }));
+  const best = {
+    finalLoss: Math.min(...rows.map((r) => r.st.finalLoss ?? Infinity)),
+    bestAcc: Math.max(...rows.map((r) => r.st.bestAcc ?? -Infinity)),
+    bestF1: Math.max(...rows.map((r) => r.st.bestF1 ?? -Infinity)),
+    avgTime: Math.min(...rows.map((r) => r.st.avgTime ?? Infinity)),
+  };
+
+  const cols = [
+    { label: "Model" },
+    { label: "Epochs", fmt: (st) => String(st.epochs) },
+    { label: "Final loss", fmt: (st) => fmtLoss(st.finalLoss), best: (st) => st.finalLoss === best.finalLoss },
+    { label: "Best acc", fmt: (st) => fmtPct(st.bestAcc), best: (st) => st.bestAcc === best.bestAcc },
+    { label: "Final acc", fmt: (st) => fmtPct(st.finalAcc) },
+    { label: "Best F1", fmt: (st) => fmtPct(st.bestF1), best: (st) => st.bestF1 === best.bestF1 },
+    { label: "Final F1", fmt: (st) => fmtPct(st.finalF1) },
+    { label: "Avg epoch time", fmt: (st) => fmtMs(st.avgTime), best: (st) => st.avgTime === best.avgTime },
+    { label: "Total time", fmt: (st) => fmtMs(st.totalTime) },
+  ];
+
+  const thead = document.createElement("tr");
+  for (const c of cols) {
+    const th = document.createElement("th");
+    th.textContent = c.label;
+    thead.appendChild(th);
+  }
+  tableEl.appendChild(thead);
+
+  for (const { m, st } of rows) {
+    const tr = document.createElement("tr");
+    if (!m.visible) tr.className = "off";
+    const nameTd = document.createElement("td");
+    nameTd.innerHTML = `<span class="swatch" style="background:${m.color}"></span>${escapeHtml(m.name)}`;
+    tr.appendChild(nameTd);
+    for (const c of cols.slice(1)) {
+      const td = document.createElement("td");
+      td.textContent = c.fmt(st);
+      if (c.best && c.best(st)) td.className = "best";
+      tr.appendChild(td);
+    }
+    tableEl.appendChild(tr);
+  }
+}
+
+// ----- file handling ----------------------------------------------------------
+
+function setStatus(msg, isError = false) {
+  statusEl.textContent = msg;
+  statusEl.classList.toggle("error", isError);
+}
+
+async function addFiles(files) {
+  const ok = [], errors = [];
+  for (const file of files) {
+    try {
+      const json = JSON.parse(await file.text());
+      addModel(json, file.name.replace(/\.json$/i, ""));
+      ok.push(file.name);
+    } catch (err) {
+      errors.push(`${file.name}: ${err.message}`);
+    }
+  }
+  if (ok.length) setStatus(`Loaded ${ok.length} file(s): ${ok.join(", ")}.`);
+  if (errors.length) setStatus(`Could not load: ${errors.join("; ")}`, true);
+}
+
+fileInput.addEventListener("change", async () => {
+  await addFiles([...fileInput.files]);
+  fileInput.value = "";
+});
+
+dropzoneEl.addEventListener("click", () => fileInput.click());
+["dragenter", "dragover"].forEach((ev) =>
+  dropzoneEl.addEventListener(ev, (e) => { e.preventDefault(); dropzoneEl.classList.add("drag"); })
+);
+["dragleave", "drop"].forEach((ev) =>
+  dropzoneEl.addEventListener(ev, (e) => { e.preventDefault(); dropzoneEl.classList.remove("drag"); })
+);
+dropzoneEl.addEventListener("drop", (e) => {
+  const files = [...(e.dataTransfer?.files ?? [])];
+  if (files.length) addFiles(files);
+});
+
+logScaleEl.addEventListener("change", () => {
+  state.logLoss = logScaleEl.checked;
+  const lossChart = charts.find((c) => c.metric === "loss");
+  if (lossChart) drawChart(lossChart);
+});
+
+document.getElementById("remove-all").addEventListener("click", () => {
+  state.models = [];
+  setStatus("All files removed.");
+  renderAll();
+});
+
+// ----- init --------------------------------------------------------------------
+
+const charts = [
+  makeChart(document.getElementById("chart-loss"), "loss"),
+  ...METRICS.map((k) => makeChart(document.getElementById("chart-" + k), k)),
+  makeChart(document.getElementById("chart-time"), "time"),
+];
+
+function renderAll() {
+  renderLegend();
+  renderTable();
+  for (const c of charts) drawChart(c);
+}
+
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(renderAll, 100);
+});
+
+renderAll();
+
+// Auto-load fcn_training_history.json when served over http; the file picker
+// is the fallback when opened via file://.
+(async () => {
+  try {
+    const res = await fetch("fcn_training_history.json");
+    if (!res.ok) throw new Error(res.status);
+    addModel(await res.json(), "fcn_training_history");
+    setStatus("Auto-loaded fcn_training_history.json. Add more files to compare against it.");
+  } catch {
+    // file:// protocol or file missing - user uploads manually
+  }
+})();
+</script>
+</body>
+</html>

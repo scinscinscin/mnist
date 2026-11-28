@@ -50,6 +50,7 @@ export function register_layer(type: string, factory: LayerFactory) {
   layer_factories.set(type, factory);
 }
 
+type TrainingOutput = [NeuralNetwork, { loss: number; time: number }[], { epoch: number; stats: any }[]];
 export class NeuralNetwork {
   constructor(private readonly loss_fn: Benchmarker) {}
 
@@ -167,6 +168,11 @@ export class NeuralNetwork {
     console.log(` - Output dimensions: (${current.rows} x ${current.columns} x ${current.channels ?? 1})`);
   }
 
+  // total number of trainable parameters across all layers
+  get_parameter_count() {
+    return this.layers.reduce((sum, layer) => sum + layer.get_number_parameters(), 0);
+  }
+
   private run_epoch(samples: Sample[], epoch_index: number, config?: TrainingConfig) {
     const batch_size = config?.batch_size ?? 32;
     const learning_rate = config?.learning_rate ?? 1.0;
@@ -223,13 +229,13 @@ export class NeuralNetwork {
       count += chunk.length;
     }
 
-    const ret = total_loss / count;
-    progress.finish(ret);
-    return ret;
+    const epoch_loss = total_loss / count;
+    const time = progress.finish(epoch_loss);
+    return [epoch_loss, time] as const;
   }
 
   trained_best_weights: { file: string; acc: number } | null = null;
-  train(samples: Sample[], config?: TrainingConfig): Promise<this> {
+  train(samples: Sample[], config?: TrainingConfig): Promise<TrainingOutput> {
     // Data-parallel path: returns a promise; the serial path below stays
     // synchronous and returns `this` so existing call sites keep working.
     if (config?.parallel) return this.train_parallel(samples, config);
@@ -240,11 +246,17 @@ export class NeuralNetwork {
     let last_overall_pct = null as number | null;
     let best_pct = -1;
 
+    const epoch_history = [] as { loss: number; time: number }[];
+    const benchmark_history = [] as { epoch: number; stats: any }[];
+
     for (let i = 0; i <= max_epochs; i++) {
-      const t = this.run_epoch(samples, i, config);
+      const [epoch_loss, epoch_time] = this.run_epoch(samples, i, config);
+      epoch_history.push({ loss: epoch_loss, time: epoch_time });
 
       if (i % benchmark_every == 0) {
-        const figures = this.loss_fn.benchmark(this);
+        const [figures, stats] = this.loss_fn.benchmark(this);
+        benchmark_history.push({ epoch: i, stats });
+
         if (last_overall_pct == null || last_overall_pct <= figures) last_overall_pct = figures;
         // else break;
 
@@ -257,7 +269,7 @@ export class NeuralNetwork {
       }
     }
 
-    return Promise.resolve(this);
+    return Promise.resolve([this, epoch_history, benchmark_history]);
   }
 
   /**
@@ -266,20 +278,26 @@ export class NeuralNetwork {
    * and the optimizer is applied on the main thread, so a given worker count
    * is deterministic. Returns a promise (the serial path is synchronous).
    */
-  private async train_parallel(samples: Sample[], config: TrainingConfig): Promise<this> {
+  private async train_parallel(samples: Sample[], config: TrainingConfig): Promise<TrainingOutput> {
     const max_epochs = config.max_epochs ?? 100;
     const benchmark_every = config.benchmark_every ?? 10;
     const best_weights = config.best_weights;
     let last_overall_pct = null as number | null;
     let best_pct = -1;
 
+    const epoch_history = [] as { loss: number; time: number }[];
+    const benchmark_history = [] as { epoch: number; stats: any }[];
+
     const trainer = await ParallelTrainer.create(this, config.parallel as number, samples);
     try {
       for (let i = 0; i <= max_epochs; i++) {
-        await trainer.runEpoch(i, config);
+        const [epoch_loss, epoch_time] = await trainer.runEpoch(i, config);
+        epoch_history.push({ loss: epoch_loss, time: epoch_time });
 
         if (i % benchmark_every == 0) {
-          const figures = this.loss_fn.benchmark(this);
+          const [figures, stats] = this.loss_fn.benchmark(this);
+          benchmark_history.push({ epoch: i, stats });
+
           if (last_overall_pct == null || last_overall_pct <= figures) last_overall_pct = figures;
           if (best_weights != null && figures > best_pct) {
             best_pct = figures;
@@ -293,12 +311,12 @@ export class NeuralNetwork {
       trainer.dispose();
     }
 
-    return this;
+    return [this, epoch_history, benchmark_history];
   }
 }
 
 export abstract class Benchmarker {
-  abstract benchmark(nn: NeuralNetwork): number;
+  abstract benchmark(nn: NeuralNetwork): [number, { [key: string]: number }];
   abstract compute_loss(label: Tensor, pred: Tensor): number;
   abstract compute_error(label: Tensor, pred: Tensor): Tensor;
 }
@@ -310,6 +328,10 @@ export abstract class Layer<JSONFormat = any> {
 
   // constructor parameters needed to rebuild the layer from a weights file
   abstract get_params(): { [key: string]: any };
+
+  // how many trainable parameters (weights and biases) this layer has;
+  // layers without parameters (pooling, flatten) return 0
+  abstract get_number_parameters(): number;
 
   abstract forward(input: Tensor): LayerPropogationOutput;
   abstract get_updates(tensor: Tensor, activations: LayerPropogationOutput): { new_error: Tensor; patch: Patch };

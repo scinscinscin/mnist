@@ -7,6 +7,7 @@ import { NeuralNetwork, TrainingConfig } from "../src/network";
 import { ClassificationCrossEntropy1D } from "../src/loss/classification_1d";
 import { parse_options, to_base_config } from "./common";
 import { AdamW } from "../src/loss/adamw";
+import { writeFileSync } from "fs";
 
 const seed = create_seed(32);
 const { opts } = parse_options(process.argv.slice(2));
@@ -33,4 +34,7 @@ nn.describe({ rows: 28, columns: 28, channels: 1 });
 const learning_rate = new AdamW();
 const config: TrainingConfig = { ...to_base_config(opts), learning_rate, best_weights: "weights_cnn_best.json" };
 
-nn.train(shuffled_training, config).then(() => nn.save("weights_cnn.json", { best: true }));
+nn.train(shuffled_training, config).then(([_, epoch, benchmarks]) => {
+  writeFileSync("cnn_training_history.json", JSON.stringify({ epoch, benchmarks }));
+  nn.save("weights_cnn.json", { best: true });
+});

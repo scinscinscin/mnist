@@ -7,6 +7,7 @@ import { ClassificationCrossEntropy2D } from "../src/loss/classification_2d";
 import { AdamW } from "../src/loss/adamw";
 import { load_pos_dataset, parse_options, to_base_config } from "./common";
 import { SelfAttentionLayer } from "../src/layers/attention/self_attention";
+import { writeFileSync } from "fs";
 
 const seed = create_seed(33);
 const { opts } = parse_options(process.argv.slice(2));
@@ -33,8 +34,9 @@ async function main() {
   const best_weights = "weights_pos_lstm_best.json";
   const config: TrainingConfig = { ...to_base_config(opts), learning_rate, best_weights };
 
-  await lstm.train(training, config);
+  const [_, epoch, benchmarks] = await lstm.train(training, config);
   lstm.save("weights_pos_lstm.json", { best: true });
+  writeFileSync("fcn_training_history.json", JSON.stringify({ epoch, benchmarks }));
 
   console.log("\nFinal network accuracy");
   benchmark.benchmark(lstm);

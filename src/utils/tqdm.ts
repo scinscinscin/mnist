@@ -27,6 +27,7 @@ export function tqdm(epoch_index: number) {
       const batch_number = total_batches ?? 0;
       render(1, `Batch ${batch_number} / ${batch_number}, Epoch loss: ${epoch_loss}`);
       process.stdout.write("\n");
+      return Date.now() - start;
     },
   };
 }

@@ -99,6 +99,10 @@ export class FullyConnectedLayer extends Layer<FullyConnectedLayerSerialized> {
     return { input: this.input, output: this.output };
   }
 
+  get_number_parameters() {
+    return this.matrix.rows * this.matrix.cols;
+  }
+
   param_matrices(): Matrix[] {
     return [this.matrix];
   }

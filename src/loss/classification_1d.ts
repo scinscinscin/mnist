@@ -27,7 +27,7 @@ export class ClassificationCrossEntropy1D extends Benchmarker {
     return loss;
   }
 
-  benchmark(nn: NeuralNetwork) {
+  benchmark(nn: NeuralNetwork): [number, { [key: string]: number }] {
     const correct_per_label = new Array(this.labal_count).fill(0);
     const predicted_per_label = new Array(this.labal_count).fill(0);
     const total_per_label = new Array(this.labal_count).fill(0);
@@ -73,7 +73,8 @@ export class ClassificationCrossEntropy1D extends Benchmarker {
       );
     }
 
-    const overall_pct_n = (total_correct / this.samples.length) * 100;
+    const accuracy = total_correct / this.samples.length;
+    const overall_pct_n = accuracy * 100;
     const overall_pct = overall_pct_n.toFixed(1);
     console.log(`Overall accuracy: ${total_correct}/${this.samples.length} correct (${overall_pct}%)`);
 
@@ -89,6 +90,7 @@ export class ClassificationCrossEntropy1D extends Benchmarker {
     }
 
     console.log();
-    return overall_pct_n;
+    const stats = { accuracy, precision: macro.precision, recall: macro.recall, f1: macro.f1 };
+    return [overall_pct_n, stats];
   }
 }
