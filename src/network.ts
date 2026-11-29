@@ -50,6 +50,14 @@ export function register_layer(type: string, factory: LayerFactory) {
   layer_factories.set(type, factory);
 }
 
+// Rebuild a single layer from its serialized form (the same shape write/
+// serialize produce). Composite layers use this to rebuild their children.
+export function layer_from_serialized(data: SerializedLayer): Layer {
+  const factory = layer_factories.get(data.type);
+  if (factory == null) throw new Error(`No layer factory registered for type "${data.type}"; import its module`);
+  return factory(data);
+}
+
 type TrainingOutput = [NeuralNetwork, { loss: number; time: number }[], { epoch: number; stats: any }[]];
 export class NeuralNetwork {
   constructor(private readonly loss_fn: Benchmarker) {}
@@ -129,6 +137,7 @@ export class NeuralNetwork {
         "./layers/gru",
         "./layers/bilstm",
         "./layers/attention/self_attention",
+        "./layers/residual",
       ]) {
         require(m);
       }
@@ -148,9 +157,7 @@ export class NeuralNetwork {
   static from_serialized(loss_fn: Benchmarker, layers: SerializedLayer[]): NeuralNetwork {
     const nn = new NeuralNetwork(loss_fn);
     for (const data of layers) {
-      const factory = layer_factories.get(data.type);
-      if (factory == null) throw new Error(`No layer factory registered for type "${data.type}"; import its module`);
-      nn.layers.push(factory(data));
+      nn.layers.push(layer_from_serialized(data));
     }
     return nn;
   }

@@ -13,6 +13,7 @@ import "./layers/lstm";
 import "./layers/gru";
 import "./layers/bilstm";
 import "./layers/attention/self_attention";
+import "./layers/residual";
 
 type TensorRegion = {
   kind: "2d" | "3d";
