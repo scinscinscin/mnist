@@ -56,6 +56,17 @@ nn.train(shuffled_training, { max_epochs, batch_size, learning_rate, best_weight
   .save("weights_cnn.json");
 ```
 
+### Visualization
+
+`to_svg` renders a network as a standalone SVG architectural diagram: an Input node, one node per layer, and an Output node, each drawn to reflect the shape of the data - grids for spatial tensors, columns of neurons for fully connected layers, cells with a recurrence arrow for RNNs, a skip arch for residual layers, and a bell-curve cell for layer normalization. Each node is labeled with the size of the data flowing into it, so layer nodes show their input size and the Output node shows the network's final output size.
+
+```ts
+import { to_svg } from "./src/svg";
+
+const svg = to_svg(nn, { rows: 1, columns: 784 }); // the input dimensions, same as describe
+writeFileSync("network.svg", svg);
+```
+
 ### Implemented layers
 
  - `FullyConnectedLayer` - accepts and returns a 1D matrix as an input
@@ -65,6 +76,9 @@ nn.train(shuffled_training, { max_epochs, batch_size, learning_rate, best_weight
  - `LSTMLayer` - accepts and returns a 3D matrix where each channel is one time step (a `1 x input_size` row). It runs the recurrence over the whole sequence and backpropagates through time
  - `SelfAttentionLayer` - accepts and returns a 3D matrix where each channel is one time step of a sequence similar to `LSTMLayer`. Implements multi-head scaled dot-product self-attention. Accepts parameters `head_dim` (size of QKV weights) and `head_count` (number of attention heads)
  - `ResidualLayer` - accepts any input shape. The internal layer must accept the same input shape, and the residual can be mixed either `additive` where it is added channel-by-channel or `dense` where the layers of the `Tensor3D` residual is concatenated with the input.
+  - `LayerNormLayer` - accepts and returns a 2D or 3D matrix, retaining the input shape. It normalizes each row over its columns to mean 0 and variance 1, then applies a learnable per-column scale (`gamma`) and shift (`beta`). Constructed with the number of columns (feature size) and an optional `epsilon` value (default 1e-5)
+  - `SeriesLayer` - accepts an array of layers and applies then in order, allowing multiple layers to be treated as one for other functions
+  - `TransformerLayer` - implements a post-LayerNorm encoder transformer layer using residual **unmasked** `SelfAttentionLayer` and a `SequentialFullyConnectedLayer`
 
 Each layer is implemneted as a class that implements methods specific to the layer, like their forward and backward pass calculations. 
 

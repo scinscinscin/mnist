@@ -21,10 +21,10 @@ import { Seed, create_seed } from "../../utils/rng";
 // the optimizer add them to the weights to descend.
 export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
   readonly type = "SelfAttentionLayer";
-  W_q: Matrix[] = []; // n matrices, each input_size x d
-  W_k: Matrix[] = [];
-  W_v: Matrix[] = [];
-  W_o: Matrix; // (n * d) x input_size output projection
+  W_query: Matrix[] = []; // n matrices, each input_size x d
+  W_key: Matrix[] = [];
+  W_value: Matrix[] = [];
+  W_projection: Matrix; // (n * d) x input_size output projection
 
   constructor(
     public readonly input_size: number,
@@ -36,11 +36,16 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
 
     const scale = 1 / Math.sqrt(input_size);
     for (let h = 0; h < head_count; h++) {
-      this.W_q.push(Matrix.from_uniform(input_size, head_dim, seed, scale));
-      this.W_k.push(Matrix.from_uniform(input_size, head_dim, seed, scale));
-      this.W_v.push(Matrix.from_uniform(input_size, head_dim, seed, scale));
+      this.W_query.push(Matrix.from_uniform(input_size, head_dim, seed, scale));
+      this.W_key.push(Matrix.from_uniform(input_size, head_dim, seed, scale));
+      this.W_value.push(Matrix.from_uniform(input_size, head_dim, seed, scale));
     }
-    this.W_o = Matrix.from_uniform(head_count * head_dim, input_size, seed, 1 / Math.sqrt(head_count * head_dim));
+    this.W_projection = Matrix.from_uniform(
+      head_count * head_dim,
+      input_size,
+      seed,
+      1 / Math.sqrt(head_count * head_dim),
+    );
   }
 
   forward(input: Tensor): SelfAttentionLayerOutput {
@@ -70,9 +75,9 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
 
     for (let head_idx = 0; head_idx < this.head_count; head_idx++) {
       // Q K V are T x d
-      const Query = X.multiply(this.W_q[head_idx]);
-      const Key = X.multiply(this.W_k[head_idx]);
-      const Value = X.multiply(this.W_v[head_idx]);
+      const Query = X.multiply(this.W_query[head_idx]);
+      const Key = X.multiply(this.W_key[head_idx]);
+      const Value = X.multiply(this.W_value[head_idx]);
 
       // S = (Q K^T) / sqrt(d); A = row-wise softmax(S); O_h = A V
       // S dimensions is T x T
@@ -102,7 +107,7 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
     }
 
     const O_concat = Matrix.from_existing(O_rows); // T x (head_count * d)
-    const Y = O_concat.multiply(this.W_o); // T x input_size
+    const Y = O_concat.multiply(this.W_projection); // T x input_size
 
     const output_steps = [] as Matrix[];
     for (let t = 0; t < num_steps; t++) output_steps.push(Matrix.from_existing([Y.row(t)]));
@@ -134,7 +139,7 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
 
     // backprop through the output projection: e_O = E W_o^T (T x n * d),
     // dW_o = O^T E (n * d x input_size)
-    const e_O = E.multiply(this.W_o.transpose());
+    const e_O = E.multiply(this.W_projection.transpose());
     const W_o_updates = O_concat.transpose().multiply(E);
 
     const scale = 1 / Math.sqrt(d);
@@ -150,8 +155,7 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
       {
         const eh = E_h.data;
         const eo = e_O.data;
-        for (let t = 0; t < num_steps; t++)
-          for (let j = 0; j < d; j++) eh[t * d + j] = eo[t * e_O.cols + h * d + j];
+        for (let t = 0; t < num_steps; t++) for (let j = 0; j < d; j++) eh[t * d + j] = eo[t * e_O.cols + h * d + j];
       }
 
       const Q = Q_heads[h];
@@ -187,9 +191,9 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
 
       // this head's contribution to the error wrt the stacked input X
       const dX_head = e_Q
-        .multiply(this.W_q[h].transpose())
-        .add(e_K.multiply(this.W_k[h].transpose()))
-        .add(e_V.multiply(this.W_v[h].transpose()));
+        .multiply(this.W_query[h].transpose())
+        .add(e_K.multiply(this.W_key[h].transpose()))
+        .add(e_V.multiply(this.W_value[h].transpose()));
       dX.add_into(dX_head);
     }
 
@@ -205,11 +209,11 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
   update(changes: Patch) {
     if (changes instanceof SelfAttentionLayerPatch) {
       for (let h = 0; h < this.head_count; h++) {
-        this.W_q[h] = this.W_q[h].add(changes.W_q_updates[h]);
-        this.W_k[h] = this.W_k[h].add(changes.W_k_updates[h]);
-        this.W_v[h] = this.W_v[h].add(changes.W_v_updates[h]);
+        this.W_query[h] = this.W_query[h].add(changes.W_q_updates[h]);
+        this.W_key[h] = this.W_key[h].add(changes.W_k_updates[h]);
+        this.W_value[h] = this.W_value[h].add(changes.W_v_updates[h]);
       }
-      this.W_o = this.W_o.add(changes.W_o_updates);
+      this.W_projection = this.W_projection.add(changes.W_o_updates);
     } else throw new Error("Incorrect class");
   }
 
@@ -218,31 +222,31 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
 
     const pairs = [] as [Matrix, Matrix][];
     for (let h = 0; h < this.head_count; h++) {
-      pairs.push([this.W_q[h], changes.W_q_updates[h]]);
-      pairs.push([this.W_k[h], changes.W_k_updates[h]]);
-      pairs.push([this.W_v[h], changes.W_v_updates[h]]);
+      pairs.push([this.W_query[h], changes.W_q_updates[h]]);
+      pairs.push([this.W_key[h], changes.W_k_updates[h]]);
+      pairs.push([this.W_value[h], changes.W_v_updates[h]]);
     }
-    pairs.push([this.W_o, changes.W_o_updates]);
+    pairs.push([this.W_projection, changes.W_o_updates]);
     const updated = optimizer.step_pairs(this, pairs);
 
     let idx = 0;
     for (let h = 0; h < this.head_count; h++) {
-      this.W_q[h] = updated[idx++];
-      this.W_k[h] = updated[idx++];
-      this.W_v[h] = updated[idx++];
+      this.W_query[h] = updated[idx++];
+      this.W_key[h] = updated[idx++];
+      this.W_value[h] = updated[idx++];
     }
-    this.W_o = updated[idx];
+    this.W_projection = updated[idx];
   }
 
   accept_inplace(optimizer: Optimizer, changes: Patch) {
     if (changes instanceof SelfAttentionLayerPatch == false) throw new Error("Incorrect class");
     const pairs = [] as [Matrix, Matrix][];
     for (let h = 0; h < this.head_count; h++) {
-      pairs.push([this.W_q[h], changes.W_q_updates[h]]);
-      pairs.push([this.W_k[h], changes.W_k_updates[h]]);
-      pairs.push([this.W_v[h], changes.W_v_updates[h]]);
+      pairs.push([this.W_query[h], changes.W_q_updates[h]]);
+      pairs.push([this.W_key[h], changes.W_k_updates[h]]);
+      pairs.push([this.W_value[h], changes.W_v_updates[h]]);
     }
-    pairs.push([this.W_o, changes.W_o_updates]);
+    pairs.push([this.W_projection, changes.W_o_updates]);
     optimizer.step_pairs_inplace(this, pairs);
   }
 
@@ -264,11 +268,11 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
   }
 
   get_number_parameters() {
-    let count = this.W_o.rows * this.W_o.cols;
+    let count = this.W_projection.rows * this.W_projection.cols;
     for (let h = 0; h < this.head_count; h++) {
-      count += this.W_q[h].rows * this.W_q[h].cols;
-      count += this.W_k[h].rows * this.W_k[h].cols;
-      count += this.W_v[h].rows * this.W_v[h].cols;
+      count += this.W_query[h].rows * this.W_query[h].cols;
+      count += this.W_key[h].rows * this.W_key[h].cols;
+      count += this.W_value[h].rows * this.W_value[h].cols;
     }
     return count;
   }
@@ -277,22 +281,22 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
   param_matrices(): Matrix[] {
     const flat = [] as Matrix[];
     for (let h = 0; h < this.head_count; h++) {
-      flat.push(this.W_q[h]);
-      flat.push(this.W_k[h]);
-      flat.push(this.W_v[h]);
+      flat.push(this.W_query[h]);
+      flat.push(this.W_key[h]);
+      flat.push(this.W_value[h]);
     }
-    flat.push(this.W_o);
+    flat.push(this.W_projection);
     return flat;
   }
 
   set_param_matrices(ms: Matrix[]) {
     let idx = 0;
     for (let h = 0; h < this.head_count; h++) {
-      this.W_q[h] = ms[idx++];
-      this.W_k[h] = ms[idx++];
-      this.W_v[h] = ms[idx++];
+      this.W_query[h] = ms[idx++];
+      this.W_key[h] = ms[idx++];
+      this.W_value[h] = ms[idx++];
     }
-    this.W_o = ms[idx];
+    this.W_projection = ms[idx];
   }
 
   accumulate_gradients(patch: Patch, accum: Matrix[]) {
@@ -308,10 +312,10 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
 
   to_json(): SelfAttentionLayerSerialized {
     return {
-      W_q: this.W_q.map((m) => m.to_json()),
-      W_k: this.W_k.map((m) => m.to_json()),
-      W_v: this.W_v.map((m) => m.to_json()),
-      W_o: this.W_o.to_json(),
+      W_q: this.W_query.map((m) => m.to_json()),
+      W_k: this.W_key.map((m) => m.to_json()),
+      W_v: this.W_value.map((m) => m.to_json()),
+      W_o: this.W_projection.to_json(),
     };
   }
 
@@ -415,10 +419,10 @@ export function self_attention_layer_from_serialized(data: SelfAttentionLayerSer
   const d = data.W_q[0].cols;
   const input_size = data.W_q[0].rows;
   const layer = new SelfAttentionLayer(input_size, d, n, create_seed(0));
-  layer.W_q = data.W_q.map((m) => Matrix.from_existing(m.data));
-  layer.W_k = data.W_k.map((m) => Matrix.from_existing(m.data));
-  layer.W_v = data.W_v.map((m) => Matrix.from_existing(m.data));
-  layer.W_o = Matrix.from_existing(data.W_o.data);
+  layer.W_query = data.W_q.map((m) => Matrix.from_existing(m.data));
+  layer.W_key = data.W_k.map((m) => Matrix.from_existing(m.data));
+  layer.W_value = data.W_v.map((m) => Matrix.from_existing(m.data));
+  layer.W_projection = Matrix.from_existing(data.W_o.data);
   return layer;
 }
 

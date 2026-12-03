@@ -1,12 +1,12 @@
-import { sigmoid, softmax } from "../src/activations";
-import { FullyConnectedLayer } from "../src/layers/fully_connected";
-import { ResidualLayer } from "../src/layers/residual";
-import { fisher_yates, load_mnist } from "./utils/load_mnist";
-import { create_seed, mulberry32 } from "../src/utils/rng";
-import { NeuralNetwork, TrainingConfig } from "../src/network";
-import { ClassificationCrossEntropy1D } from "../src/loss/classification_1d";
-import { parse_options, to_base_config } from "./common";
-import { AdamW } from "../src/loss/adamw";
+import { sigmoid, softmax } from "../../src/activations";
+import { FullyConnectedLayer } from "../../src/layers/fully_connected";
+import { ResidualLayer } from "../../src/layers/residual";
+import { fisher_yates, load_mnist } from "../utils/load_mnist";
+import { create_seed, mulberry32 } from "../../src/utils/rng";
+import { NeuralNetwork, TrainingConfig } from "../../src/network";
+import { ClassificationCrossEntropy1D } from "../../src/loss/classification_1d";
+import { parse_options, to_base_config } from "../common";
+import { AdamW } from "../../src/loss/adamw";
 import { writeFileSync } from "fs";
 
 const seed = create_seed(32);

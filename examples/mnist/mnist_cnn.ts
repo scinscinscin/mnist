@@ -1,12 +1,12 @@
-import { relu, softmax, tanh } from "../src/activations";
-import { AveragePoolingLayer, ConvolutionalLayer, FlattenLayer } from "../src/layers/convolutional";
-import { FullyConnectedLayer } from "../src/layers/fully_connected";
-import { fisher_yates, load_mnist_square } from "./utils/load_mnist";
-import { create_seed, mulberry32 } from "../src/utils/rng";
-import { NeuralNetwork, TrainingConfig } from "../src/network";
-import { ClassificationCrossEntropy1D } from "../src/loss/classification_1d";
-import { parse_options, to_base_config } from "./common";
-import { AdamW } from "../src/loss/adamw";
+import { relu, softmax, tanh } from "../../src/activations";
+import { AveragePoolingLayer, ConvolutionalLayer, FlattenLayer } from "../../src/layers/convolutional";
+import { FullyConnectedLayer } from "../../src/layers/fully_connected";
+import { fisher_yates, load_mnist_square } from "../utils/load_mnist";
+import { create_seed, mulberry32 } from "../../src/utils/rng";
+import { NeuralNetwork, TrainingConfig } from "../../src/network";
+import { ClassificationCrossEntropy1D } from "../../src/loss/classification_1d";
+import { parse_options, to_base_config } from "../common";
+import { AdamW } from "../../src/loss/adamw";
 import { writeFileSync } from "fs";
 
 const seed = create_seed(32);

@@ -4,7 +4,7 @@ import type { Optimizer } from "./loss/adamw";
 import { tqdm } from "./utils/tqdm";
 import { ParallelTrainer } from "./parallel";
 
-export type Sample = { input: Tensor; label: Tensor };
+export type Sample = { input: Tensor; label: Tensor; mask?: Tensor2D };
 
 export abstract class Tensor {
   t = "";
@@ -58,23 +58,28 @@ export function layer_from_serialized(data: SerializedLayer): Layer {
   return factory(data);
 }
 
+export abstract class LayerFunction {
+  abstract use(nn: NeuralNetwork): NeuralNetwork;
+}
 type TrainingOutput = [NeuralNetwork, { loss: number; time: number }[], { epoch: number; stats: any }[]];
 export class NeuralNetwork {
   constructor(private readonly loss_fn: Benchmarker) {}
 
   layers: Layer[] = [];
 
-  add_layer(layer: Layer) {
+  add_layer(layer: Layer | LayerFunction) {
+    if (layer instanceof LayerFunction) return layer.use(this);
+
     this.layers.push(layer);
     return this;
   }
 
-  forward(input: Tensor) {
+  forward(input: Tensor, mask?: Tensor2D) {
     let i = input;
     let intermediates = [] as LayerPropogationOutput[];
 
     for (const layer of this.layers) {
-      const x = layer.forward(i);
+      const x = layer.forward(i, mask);
       i = x.get_output();
       intermediates.push(x);
     }
@@ -82,14 +87,14 @@ export class NeuralNetwork {
     return { final: i, intermediates };
   }
 
-  get_updates(label: Tensor, a: ReturnType<NeuralNetwork["forward"]>) {
+  get_updates(label: Tensor, a: ReturnType<NeuralNetwork["forward"]>, mask?: Tensor2D) {
     let error: Tensor = this.loss_fn.compute_error(label, a.final);
     const layer_updates: Patch[] = [];
 
     for (let layer_idx = this.layers.length - 1; layer_idx >= 0; layer_idx--) {
       const layer = this.layers[layer_idx];
       const propogation_output = a.intermediates[layer_idx];
-      const { patch, new_error } = layer.get_updates(error, propogation_output);
+      const { patch, new_error } = layer.get_updates(error, propogation_output, mask);
 
       layer_updates.push(patch);
       error = new_error;
@@ -132,15 +137,18 @@ export class NeuralNetwork {
       for (const m of [
         "./layers/convolutional",
         "./layers/fully_connected",
+        "./layers/layernorm",
+        "./layers/positional_embedding",
         "./layers/sequential",
         "./layers/lstm",
         "./layers/gru",
         "./layers/bilstm",
         "./layers/attention/self_attention",
         "./layers/residual",
-      ]) {
+        "./layers/transformer",
+        "./layers/series",
+      ])
         require(m);
-      }
     }
 
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -198,10 +206,10 @@ export class NeuralNetwork {
       for (let sample_index = 0; sample_index < chunk.length; sample_index++) {
         const sample = chunk[sample_index];
 
-        const pred = this.forward(sample.input);
+        const pred = this.forward(sample.input, sample.mask);
         batch_loss += this.loss_fn.compute_loss(sample.label, pred.final);
 
-        const sample_update = this.get_updates(sample.label, pred);
+        const sample_update = this.get_updates(sample.label, pred, sample.mask);
         if (cumulative_patches == null) {
           // The first sample's patch becomes the accumulator; the rest are
           // added in-place to avoid a fresh gradient matrix per sample.
@@ -340,8 +348,12 @@ export abstract class Layer<JSONFormat = any> {
   // layers without parameters (pooling, flatten) return 0
   abstract get_number_parameters(): number;
 
-  abstract forward(input: Tensor): LayerPropogationOutput;
-  abstract get_updates(tensor: Tensor, activations: LayerPropogationOutput): { new_error: Tensor; patch: Patch };
+  abstract forward(input: Tensor, mask?: Tensor2D): LayerPropogationOutput;
+  abstract get_updates(
+    tensor: Tensor,
+    activations: LayerPropogationOutput,
+    mask?: Tensor2D,
+  ): { new_error: Tensor; patch: Patch };
   abstract update(patch: Patch): void;
 
   // visitor hook: apply the given optimizer's update rule to this layer's

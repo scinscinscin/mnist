@@ -14,6 +14,10 @@ import "./layers/gru";
 import "./layers/bilstm";
 import "./layers/attention/self_attention";
 import "./layers/residual";
+import "./layers/series";
+import "./layers/positional_embedding";
+import "./layers/layernorm";
+import "./layers/transformer";
 
 type TensorRegion = {
   kind: "2d" | "3d";
@@ -31,10 +35,17 @@ type InitMessage = {
   datasetSAB: SharedArrayBuffer;
   inputRegion: TensorRegion;
   labelRegion: TensorRegion;
+  // The optional per-sample mask; null when no sample carries a mask. For 2d
+  // masks only maskRegion.rows is constant across the dataset.
+  maskRegion: TensorRegion | null;
   // Cumulative flat (Float32) offsets; sample i's data is in
   // [offsets[i], offsets[i+1]). Length is numSamples + 1.
   inputOffsets: number[];
   labelOffsets: number[];
+  // Cumulative flat (Float32) offsets for the optional per-sample masks;
+  // sample i's mask is in [offsets[i], offsets[i+1]) (zero-length when the
+  // sample has no mask). Null when no sample carries a mask.
+  maskOffsets: number[] | null;
   lossType: string;
   labal_count: number;
 };
@@ -55,6 +66,25 @@ function tensor_from_region(flat32: Float32Array, start: number, len: number, re
     mats.push(Matrix.from_buffer(region.rows, region.cols, f64.subarray(t * stepSize, (t + 1) * stepSize)));
   }
   return new Tensor3D(mats);
+}
+
+// Rebuild sample i's optional mask from its flat region. Returns undefined
+// when no sample carries a mask or the sample has no mask of its own (a
+// zero-length region). A 2d mask is one matrix whose row count is fixed
+// (region.rows) but whose column count varies with the region length; a 3d
+// mask is T matrices of region.rows x region.cols, T derived from the region
+// length.
+function mask_from_region(idx: number): Tensor2D | undefined {
+  const region = maskRegion;
+  const offsets = maskOffsets;
+  if (region == null || offsets == null) return undefined;
+
+  const start = offsets[idx];
+  const len = offsets[idx + 1] - start;
+  if (len === 0) return undefined;
+
+  const f64 = Float64Array.from(datasetF32.subarray(start, start + len));
+  return new Tensor2D(Matrix.from_buffer(region.rows, len / region.rows, f64));
 }
 
 function make_loss(lossType: string, labal_count: number): any {
@@ -81,8 +111,10 @@ let patchRegion: Float64Array;
 let datasetF32: Float32Array;
 let inputRegion: TensorRegion;
 let labelRegion: TensorRegion;
+let maskRegion: TensorRegion | null;
 let inputOffsets: number[];
 let labelOffsets: number[];
+let maskOffsets: number[] | null;
 // running gradient accumulators, one Matrix per parameter (param order), local
 // to this worker and zeroed at the start of every batch.
 let accum: Matrix[];
@@ -101,8 +133,10 @@ function setup(msg: InitMessage) {
   datasetF32 = new Float32Array(msg.datasetSAB);
   inputRegion = msg.inputRegion;
   labelRegion = msg.labelRegion;
+  maskRegion = msg.maskRegion;
   inputOffsets = msg.inputOffsets;
   labelOffsets = msg.labelOffsets;
+  maskOffsets = msg.maskOffsets;
 
   // Point the worker's parameter matrices at the shared weight region.
   let matIdx = 0;
@@ -115,7 +149,11 @@ function setup(msg: InitMessage) {
     const views: Matrix[] = [];
     for (let m = 0; m < count; m++) {
       const reg = layout[matIdx + m];
-      const view = Matrix.from_buffer(reg.rows, reg.cols, weightsF64.subarray(reg.offset, reg.offset + reg.rows * reg.cols));
+      const view = Matrix.from_buffer(
+        reg.rows,
+        reg.cols,
+        weightsF64.subarray(reg.offset, reg.offset + reg.rows * reg.cols),
+      );
       views.push(view);
       params.push(view);
     }
@@ -150,11 +188,15 @@ function process_batch(indices: number[]) {
       labelRegion,
     );
 
-    const pred = nn.forward(input);
+    // The optional per-sample mask is passed as the 2nd parameter to the
+    // network's (and hence each layer's) forward, mirroring the serial
+    // training path.
+    const mask = mask_from_region(idx);
+    const pred = nn.forward(input, mask);
     loss += loss_fn.compute_loss(label, pred.final);
 
     // get_updates returns one patch per layer, last layer first.
-    const patches = nn.get_updates(label, pred);
+    const patches = nn.get_updates(label, pred, mask);
     for (let li = 0; li < numLayers; li++) {
       const layer = nn.layers[li];
       const start = accumLayerOffset[li];

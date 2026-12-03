@@ -1,13 +1,13 @@
-import { relu, softmax, tanh } from "../src/activations";
-import { AveragePoolingLayer, ConvolutionalLayer, FlattenLayer } from "../src/layers/convolutional";
-import { FullyConnectedLayer } from "../src/layers/fully_connected";
-import { ResidualLayer } from "../src/layers/residual";
-import { fisher_yates, load_mnist_square } from "./utils/load_mnist";
-import { create_seed, mulberry32 } from "../src/utils/rng";
-import { NeuralNetwork, TrainingConfig } from "../src/network";
-import { ClassificationCrossEntropy1D } from "../src/loss/classification_1d";
-import { parse_options, to_base_config } from "./common";
-import { AdamW } from "../src/loss/adamw";
+import { relu, softmax, tanh } from "../../src/activations";
+import { AveragePoolingLayer, ConvolutionalLayer, FlattenLayer } from "../../src/layers/convolutional";
+import { FullyConnectedLayer } from "../../src/layers/fully_connected";
+import { ResidualLayer } from "../../src/layers/residual";
+import { fisher_yates, load_mnist_square } from "../utils/load_mnist";
+import { create_seed, mulberry32 } from "../../src/utils/rng";
+import { NeuralNetwork, TrainingConfig } from "../../src/network";
+import { ClassificationCrossEntropy1D } from "../../src/loss/classification_1d";
+import { parse_options, to_base_config } from "../common";
+import { AdamW } from "../../src/loss/adamw";
 import { writeFileSync } from "fs";
 
 const seed = create_seed(32);
@@ -26,28 +26,32 @@ nn.add_layer(
   .add_layer(
     new ResidualLayer(
       new ConvolutionalLayer({ rows: 5, cols: 5, input_channels: 6, output_channels: 6 }, relu, seed, { padding: 2 }),
-      "additive",
+      "dense",
     ),
   )
   .add_layer(new AveragePoolingLayer({ rows: 2, cols: 2 }))
-  .add_layer(new ConvolutionalLayer({ rows: 5, cols: 5, input_channels: 6, output_channels: 16 }, relu, seed))
+  .add_layer(new ConvolutionalLayer({ rows: 5, cols: 5, input_channels: 12, output_channels: 16 }, relu, seed))
   .add_layer(new AveragePoolingLayer({ rows: 2, cols: 2 }))
   .add_layer(
     new ResidualLayer(
       new ConvolutionalLayer({ rows: 5, cols: 5, input_channels: 16, output_channels: 16 }, relu, seed, { padding: 2 }),
-      "additive",
+      "dense",
     ),
   )
-  .add_layer(new FlattenLayer(5, 5, 16))
-  .add_layer(new FullyConnectedLayer(400, 120, tanh, seed))
+  .add_layer(new FlattenLayer(5, 5, 32))
+  .add_layer(new FullyConnectedLayer(800, 120, tanh, seed))
   .add_layer(new FullyConnectedLayer(120, 84, tanh, seed))
   .add_layer(new FullyConnectedLayer(84, 10, softmax, seed));
 nn.describe({ rows: 28, columns: 28, channels: 1 });
 
 const learning_rate = new AdamW();
-const config: TrainingConfig = { ...to_base_config(opts), learning_rate, best_weights: "weights_cnn_resnet_best.json" };
+const config: TrainingConfig = {
+  ...to_base_config(opts),
+  learning_rate,
+  best_weights: "weights_cnn_densenet_best.json",
+};
 
 nn.train(shuffled_training, config).then(([_, epoch, benchmarks]) => {
-  writeFileSync("cnn_resnet_training_history.json", JSON.stringify({ epoch, benchmarks }));
-  nn.save("weights_cnn_resnet.json", { best: true });
+  writeFileSync("cnn_densenet_training_history.json", JSON.stringify({ epoch, benchmarks }));
+  nn.save("weights_cnn_densenet.json", { best: true });
 });

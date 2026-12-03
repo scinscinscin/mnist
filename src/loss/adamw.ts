@@ -43,6 +43,45 @@ export abstract class Optimizer {
   abstract step_pairs_inplace(layer: Layer, pairs: [Matrix, Matrix][]): void;
 }
 
+/**
+ * Maps an optimizer step (1-based, the same index as AdamW's internal step
+ * counter) to the learning rate to apply at that step. A scheduler owns the
+ * rate curve for the whole training run, independent of which layer or batch
+ * the step covers.
+ */
+export interface Scheduler {
+  lr(step: number): number;
+}
+
+/**
+ * Linear warmup followed by cosine decay: the rate rises linearly from 0 to
+ * base_lr over warmup_steps, then decays cosinusoidally from base_lr to min_lr
+ * over decay_steps and holds at min_lr once the decay horizon is reached.
+ * Set warmup_steps to 0 to skip the warmup and start decaying from step 1.
+ */
+export class WarmupDecay implements Scheduler {
+  public readonly base_lr: number;
+  public readonly warmup_steps: number = 0;
+  public readonly decay_steps: number = 1;
+  public readonly min_lr: number = 0;
+
+  constructor(config: { base_lr: number; warmup_steps?: number; decay_steps?: number; min_lr?: number }) {
+    this.base_lr = config.base_lr;
+    this.warmup_steps = config.warmup_steps ?? 0;
+    this.decay_steps = config.decay_steps ?? 1;
+    this.min_lr = config.min_lr ?? 0;
+  }
+
+  lr(step: number): number {
+    if (this.warmup_steps > 0 && step <= this.warmup_steps) {
+      return this.base_lr * (step / this.warmup_steps);
+    }
+    const t = Math.min(1, (step - this.warmup_steps) / this.decay_steps);
+    const cosine = (1 + Math.cos(Math.PI * t)) / 2;
+    return this.min_lr + (this.base_lr - this.min_lr) * cosine;
+  }
+}
+
 interface ParamState {
   m: Matrix; // first moment of the ascent-direction gradient
   v: Matrix; // second moment of the squared ascent-direction gradient
@@ -53,19 +92,29 @@ interface ParamState {
  * codebase are the ascent direction (Layer.update adds them to the weights),
  * so the Adam term is added to the weights and the decoupled weight decay is
  * subtracted separately.
+ *
+ * Without a scheduler the static learning_rate applies for the whole run.
+ * Pass a Scheduler to vary the rate over time; it is consulted once per
+ * optimizer step and overrides learning_rate for the entire step.
  */
 export class AdamW extends Optimizer {
   private t = 0;
   private states = new Map<Layer, ParamState[]>();
+  public readonly learning_rate: number = 0.001;
+  public readonly beta1: number = 0.9;
+  public readonly beta2: number = 0.999;
+  public readonly epsilon: number = 1e-8;
+  public readonly weight_decay: number = 0.01;
+  public readonly scheduler?: Scheduler;
 
-  constructor(
-    public readonly learning_rate: number = 0.001,
-    public readonly beta1: number = 0.9,
-    public readonly beta2: number = 0.999,
-    public readonly epsilon: number = 1e-8,
-    public readonly weight_decay: number = 0.01,
-  ) {
+  constructor(config?: { lr?: number; beta1?: number; beta2?: number; weight_decay?: number; scheduler?: Scheduler }) {
     super();
+
+    this.learning_rate = config?.lr ?? 0.001;
+    this.beta1 = config?.beta1 ?? 0.9;
+    this.beta2 = config?.beta2 ?? 0.999;
+    this.weight_decay = config?.weight_decay ?? 0.01;
+    this.scheduler = config?.scheduler;
   }
 
   step(layers: Layer[], patches: Patch[]): void {
@@ -93,7 +142,7 @@ export class AdamW extends Optimizer {
 
     const bias_correction_1 = 1 - Math.pow(this.beta1, this.t);
     const bias_correction_2 = 1 - Math.pow(this.beta2, this.t);
-    const lr = this.learning_rate;
+    const lr = this.scheduler?.lr(this.t) ?? this.learning_rate;
 
     return pairs.map(([weights, gradient], i) => {
       const state = states[i];
@@ -136,7 +185,7 @@ export class AdamW extends Optimizer {
 
     const bias_correction_1 = 1 - Math.pow(this.beta1, this.t);
     const bias_correction_2 = 1 - Math.pow(this.beta2, this.t);
-    const lr = this.learning_rate;
+    const lr = this.scheduler?.lr(this.t) ?? this.learning_rate;
 
     for (let i = 0; i < pairs.length; i++) {
       const [weights, gradient] = pairs[i];

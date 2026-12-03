@@ -42,7 +42,7 @@ export class ClassificationCrossEntropy2D extends Benchmarker {
     let top_k_correct = 0;
 
     for (const sample of this.samples) {
-      const forward = nn.forward(sample.input);
+      const forward = nn.forward(sample.input, sample.mask);
       const output = (forward.final as Tensor3D).matrix;
       const labels = (sample.label as Tensor3D).matrix;
 

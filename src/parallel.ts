@@ -8,7 +8,9 @@ import { tqdm } from "./utils/tqdm";
 // Describes how to rebuild a Tensor from a flat Float32 region. For "2d" the
 // region is a single rows x cols matrix; for "3d" the region holds T matrices
 // each rows x cols, where T varies per sample (POS sentences have different
-// lengths).
+// lengths). For a 2d mask only rows is constant across the dataset: the
+// column count is derived from the region length, so variable-length masks
+// (one row per sample) are supported.
 export type TensorRegion = {
   kind: "2d" | "3d";
   rows: number;
@@ -84,10 +86,18 @@ export class ParallelTrainer {
   private datasetSAB: SharedArrayBuffer;
   private inputRegion: TensorRegion;
   private labelRegion: TensorRegion;
+  // The optional per-sample mask (e.g. a padding mask for POS sentences);
+  // null when no sample carries one.
+  private maskRegion: TensorRegion | null;
   // Cumulative flat (Float32) offsets; sample i's data is in
   // [offsets[i], offsets[i+1]). Length is samples.length + 1.
   private inputOffsets: number[];
   private labelOffsets: number[];
+  // Cumulative flat (Float32) offsets for the optional per-sample masks;
+  // sample i's mask is in [offsets[i], offsets[i+1]) (zero-length when the
+  // sample has no mask). Null when no sample carries a mask. Length is
+  // samples.length + 1.
+  private maskOffsets: number[] | null;
   private workers: WorkerHandle[] = [];
   private mainParamViews: Matrix[] = [];
 
@@ -103,8 +113,10 @@ export class ParallelTrainer {
     datasetSAB: SharedArrayBuffer,
     inputRegion: TensorRegion,
     labelRegion: TensorRegion,
+    maskRegion: TensorRegion | null,
     inputOffsets: number[],
     labelOffsets: number[],
+    maskOffsets: number[] | null,
   ) {
     this.nn = nn;
     this.numWorkers = numWorkers;
@@ -117,8 +129,10 @@ export class ParallelTrainer {
     this.datasetSAB = datasetSAB;
     this.inputRegion = inputRegion;
     this.labelRegion = labelRegion;
+    this.maskRegion = maskRegion;
     this.inputOffsets = inputOffsets;
     this.labelOffsets = labelOffsets;
+    this.maskOffsets = maskOffsets;
   }
 
   /**
@@ -159,20 +173,39 @@ export class ParallelTrainer {
     // offset into the flat buffer instead of assuming a fixed size.
     const inputRegion = tensor_region(samples[0].input);
     const labelRegion = tensor_region(samples[0].label);
+    // The optional per-sample mask (e.g. a padding mask for POS sentences) is
+    // flattened after the labels; it is null when no sample carries a mask.
+    // For 2d masks only the row count is constant across the dataset: the
+    // column count may vary per sample, so workers derive it from the region
+    // length.
+    const masked_sample = samples.find((s) => s.mask != null);
+    const maskRegion = masked_sample != null && masked_sample.mask != null ? tensor_region(masked_sample.mask) : null;
     // Both offset arrays are ABSOLUTE positions into the flat buffer (which
-    // holds all inputs followed by all labels). Input sample i is in
+    // holds all inputs, then all labels, then all masks). Input sample i is in
     // [inputOffsets[i], inputOffsets[i+1]); label sample i in
-    // [labelOffsets[i], labelOffsets[i+1]). Workers index them directly.
+    // [labelOffsets[i], labelOffsets[i+1]); mask sample i in
+    // [maskOffsets[i], maskOffsets[i+1]), a zero-length region when the sample
+    // has no mask. Workers index them directly.
     const inputOffsets: number[] = [0];
     for (const s of samples) inputOffsets.push(inputOffsets[inputOffsets.length - 1] + tensor_flat_size(s.input));
     const inputTotal = inputOffsets[inputOffsets.length - 1];
     const labelOffsets: number[] = [inputTotal];
     for (const s of samples) labelOffsets.push(labelOffsets[labelOffsets.length - 1] + tensor_flat_size(s.label));
-    const datasetSAB = new SharedArrayBuffer(labelOffsets[labelOffsets.length - 1] * 4);
+    let maskOffsets: number[] | null = null;
+    if (maskRegion != null) {
+      maskOffsets = [labelOffsets[labelOffsets.length - 1]];
+      for (const s of samples)
+        maskOffsets.push(maskOffsets[maskOffsets.length - 1] + (s.mask != null ? tensor_flat_size(s.mask) : 0));
+    }
+    const datasetEnd =
+      maskOffsets != null ? maskOffsets[maskOffsets.length - 1] : labelOffsets[labelOffsets.length - 1];
+    const datasetSAB = new SharedArrayBuffer(datasetEnd * 4);
     const datasetF32 = new Float32Array(datasetSAB);
     for (let i = 0; i < samples.length; i++) {
-      datasetF32.set(flatten_tensor(samples[i].input), inputOffsets[i]);
-      datasetF32.set(flatten_tensor(samples[i].label), labelOffsets[i]);
+      const s = samples[i];
+      datasetF32.set(flatten_tensor(s.input), inputOffsets[i]);
+      datasetF32.set(flatten_tensor(s.label), labelOffsets[i]);
+      if (maskOffsets != null && s.mask != null) datasetF32.set(flatten_tensor(s.mask), maskOffsets[i]);
     }
 
     // Point the main thread's parameter matrices at the shared weight region
@@ -204,8 +237,10 @@ export class ParallelTrainer {
       datasetSAB,
       inputRegion,
       labelRegion,
+      maskRegion,
       inputOffsets,
       labelOffsets,
+      maskOffsets,
     );
     trainer.mainParamViews = mainParamViews;
 
@@ -231,8 +266,10 @@ export class ParallelTrainer {
           datasetSAB,
           inputRegion,
           labelRegion,
+          maskRegion,
           inputOffsets,
           labelOffsets,
+          maskOffsets,
           lossType,
           labal_count,
         },

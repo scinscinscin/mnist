@@ -4,7 +4,7 @@ import fs from "fs";
 import path from "path";
 import { PorterStemmer } from "natural";
 import { Matrix } from "../../src/matrix";
-import { Sample, Tensor3D } from "../../src/network";
+import { Sample, Tensor2D, Tensor3D } from "../../src/network";
 import { load_embeddings } from "./load_model";
 
 // prettier-ignore
@@ -184,14 +184,23 @@ const Reducers = {
   property: (bag: { key: JsonAppendToken; value: JsonValue }) => new PropertyNode(bag.key.lexeme, bag.value),
 } as { [key: string]: Reducer };
 
-const stem = (strs: string[]) => strs.map((x) => PorterStemmer.stem(x));
-
 const GRAMMAR_FILE = path.join(process.cwd(), "./examples/utils/json_append_grammar.txt");
 
 // This variable sets whether to only include words
 const TRY_STEMMING_WORDS = false;
 
-export async function load_pos(p = "./datasets/pos/train.json", existing_labels = [] as string[], use_gensim = true) {
+type LoadPosConfig = {
+  path?: string;
+  existing_labels?: string[];
+  // If sequence length is specified, masks are returned with each sample
+  sequence_length?: number;
+};
+
+export async function load_pos(config?: LoadPosConfig) {
+  const p = config?.path ?? "./datasets/pos/train.json";
+  const existing_labels = config?.existing_labels ?? [];
+  const min_sequence_length = config?.sequence_length;
+
   const str = fs.readFileSync(path.join(process.cwd(), p), { encoding: "utf-8" });
   const lexer = lexerGenerator.compile().generate(str, () => ({}));
   const productions = buildProductions(fs.readFileSync(GRAMMAR_FILE, "utf8"));
@@ -212,13 +221,16 @@ export async function load_pos(p = "./datasets/pos/train.json", existing_labels 
   const root_node = parse_result.result as ListNode<ObjectNode>;
 
   const pos_labels = new Set<string>();
-  const raw_samples = [] as [number[][], string[]][];
+  if (min_sequence_length != null) pos_labels.add("PADDING");
+  // Each triple consists of the <embedding vectors, tags, mask>
+  const raw_samples = [] as [number[][], string[], number[]][];
 
   for (const p of root_node.get_items_reversed()) {
     const sample = p.to_json() as { labels: string[]; words: string[] };
 
     const word_vectors = [] as number[][];
     const tags = [] as string[];
+    const mask: number[] = [];
 
     for (let i = 0; i < sample.words.length; i++) {
       // Try to get the vector of the unstemmed word
@@ -232,17 +244,27 @@ export async function load_pos(p = "./datasets/pos/train.json", existing_labels 
 
       word_vectors.push(vector.to_number_array());
       tags.push(sample.labels[i]);
+      mask.push(1);
       pos_labels.add(sample.labels[i]);
     }
 
+    // If there are no vectors, this sample is a dud
     if (word_vectors.length == 0 || tags.length == 0) continue;
-    raw_samples.push([word_vectors, tags]);
+    if (min_sequence_length != null) {
+      while (word_vectors.length < min_sequence_length) {
+        word_vectors.push(model.get_zero_vector().to_number_array());
+        tags.push("PADDING");
+        mask.push(0);
+      }
+    }
+
+    raw_samples.push([word_vectors, tags, mask]);
   }
 
   const pos_label_indices = existing_labels.length > 0 ? existing_labels : [...pos_labels];
-  const ret = [] as Sample[];
+  const samples = [] as Sample[];
 
-  for (const [vectors, labels] of raw_samples) {
+  for (const [vectors, labels, mask] of raw_samples) {
     const word_embeddings = [] as Matrix[];
     const label_vectors = [] as Matrix[];
 
@@ -257,9 +279,12 @@ export async function load_pos(p = "./datasets/pos/train.json", existing_labels 
       label_vectors.push(one_shot);
     }
 
-    ret.push({ input: new Tensor3D(word_embeddings), label: new Tensor3D(label_vectors) });
+    const sample: Sample = { input: new Tensor3D(word_embeddings), label: new Tensor3D(label_vectors) };
+    if (min_sequence_length != undefined) sample.mask = new Tensor2D(Matrix.from_existing([mask]));
+
+    samples.push(sample);
   }
 
   const size = model.size;
-  return { samples: ret, tags: pos_label_indices, size };
+  return { samples, tags: pos_label_indices, size };
 }

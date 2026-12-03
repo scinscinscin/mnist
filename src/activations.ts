@@ -65,6 +65,48 @@ export const softmax: Activation1D = {
   backward: () => 1,
 };
 
+// Precompute constants for performance
+const SQRT_2_OVER_PI = Math.sqrt(2.0 / Math.PI);
+const GELU_MULTIPLIER = 0.044715;
+const B = 3.0 * GELU_MULTIPLIER;
+
+export function gelu_fn(x: number): number {
+  const x2 = x * x;
+  const x3 = x2 * x;
+  return 0.5 * x * (1.0 + Math.tanh(SQRT_2_OVER_PI * (x + GELU_MULTIPLIER * x3)));
+}
+
+export function gelu_prime(x: number): number {
+  const x2 = x * x;
+  const x3 = x2 * x;
+  const u = SQRT_2_OVER_PI * (x + GELU_MULTIPLIER * x3);
+
+  const t = Math.tanh(u);
+  const duDx = 1.0 + B * x2;
+  // prettier-ignore
+  return 0.5 * ((1.0 + t) + x * SQRT_2_OVER_PI * duDx * (1.0 - t * t));
+}
+
+export const gelu: Activation1D = {
+  id: "gelu_1d",
+  forward: (nums) => {
+    const out = new Array<number>(nums.length);
+    for (let i = 0; i < nums.length; i++) out[i] = gelu_fn(nums[i]);
+    return out;
+  },
+  backward: (x) => gelu_prime(x),
+};
+
+export const identity: Activation1D = {
+  id: "identity_1d",
+  forward: (nums) => {
+    const out = new Array<number>(nums.length);
+    for (let i = 0; i < nums.length; i++) out[i] = nums[i];
+    return out;
+  },
+  backward: (x) => 1,
+};
+
 // id -> activation, used to restore the activation functions of layers loaded
 // from a weights file (only the id is saved, the closures are not)
 export const activations: Record<string, Activation1D> = {
@@ -72,6 +114,8 @@ export const activations: Record<string, Activation1D> = {
   [tanh.id]: tanh,
   [relu.id]: relu,
   [softmax.id]: softmax,
+  [gelu.id]: gelu,
+  [identity.id]: identity,
 };
 
 export function get_activation(id: string): Activation1D {

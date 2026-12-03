@@ -83,7 +83,16 @@ type SubCommand<T extends CommandOptions> = {
   opts: { [key in keyof T["options"]]: HandleOption<T["options"][key]> };
 };
 
-export function create_command<T extends CommandOptions>(opts: T) {
+export type MergeCommandOptions<Parent extends CommandOptions, Child extends CommandOptions> = {
+  arguments: Parent["arguments"];
+  options: Parent["options"] & Child["options"];
+};
+
+export type Parser<T extends CommandOptions> = ((args: string[]) => SubCommand<T>) & {
+  extend: <I extends Pick<CommandOptions, "options">>(opts: I) => Parser<MergeCommandOptions<T, I>>;
+};
+
+export function create_command<T extends CommandOptions>(opts: T): Parser<T> {
   function getOptionByFlag(str: string) {
     const optionsConfig = opts.options;
     if (optionsConfig === undefined) return null;
@@ -130,7 +139,9 @@ export function create_command<T extends CommandOptions>(opts: T) {
       const optionCandidate = getOptionByFlag(parameter.lexeme);
       if (optionCandidate == null) {
         const valid_options = optionsConfig == null ? [] : Object.values(optionsConfig).flatMap((o) => o.aliases);
-        throw new Error(`Unknown flag ${parameter.lexeme}. Valid options: ${valid_options.map((a) => "--" + a).join(", ")}`);
+        throw new Error(
+          `Unknown flag ${parameter.lexeme}. Valid options: ${valid_options.map((a) => "--" + a).join(", ")}`,
+        );
       }
 
       const [optionName, optionDetails] = optionCandidate;
@@ -215,5 +226,13 @@ export function create_command<T extends CommandOptions>(opts: T) {
     return buildArgsOpts(parameters) as SubCommand<T>;
   }
 
-  return parse;
+  function extend<I extends Pick<CommandOptions, "options">>(child_opts: I): Parser<MergeCommandOptions<T, I>> {
+    return create_command<MergeCommandOptions<T, I>>({
+      arguments: opts.arguments,
+      options: { ...(opts.options ?? {}), ...(child_opts.options ?? {}) },
+    });
+  }
+
+  parse.extend = extend;
+  return parse as Parser<T>;
 }
