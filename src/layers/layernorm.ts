@@ -8,6 +8,7 @@ import {
   Tensor2D,
   Tensor3D,
   register_layer,
+  validate_step_mask,
 } from "../network";
 import type { Optimizer } from "../loss/adamw";
 
@@ -28,7 +29,7 @@ export class LayerNormLayer extends Layer<LayerNormLayerSerialized> {
     this.beta = Matrix.init(1, columns);
   }
 
-  forward(input: Tensor): LayerNormLayerOutput {
+  forward(input: Tensor, mask?: Tensor2D): LayerNormLayerOutput {
     let is_2d = false;
     let input_channels: Matrix[];
     if (input instanceof Tensor2D) {
@@ -41,6 +42,12 @@ export class LayerNormLayer extends Layer<LayerNormLayerSerialized> {
     if (input_channels.some((m) => m.rows !== rows || m.cols !== cols))
       throw new Error("Input tensor matrices do not have consistent row and col count");
     if (cols !== this.columns) throw new Error(`LayerNormLayer expects ${this.columns} columns, got ${cols}`);
+
+    // the mask marks valid time steps, which only exist for sequence inputs
+    if (mask != null) {
+      if (is_2d) throw new Error("LayerNormLayer does not accept a mask with a Tensor2D input");
+      validate_step_mask(mask, input_channels.length, "LayerNormLayer");
+    }
 
     const output_channels = [] as Matrix[];
     const normalized_channels = [] as Matrix[];
@@ -121,7 +128,7 @@ export class LayerNormLayer extends Layer<LayerNormLayerSerialized> {
     return new LayerNormLayerPatch(gradients[0], gradients[1]);
   }
 
-  get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
+  get_updates(error: Tensor, propogation_output: LayerPropogationOutput, mask?: Tensor2D) {
     if (propogation_output instanceof LayerNormLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
 
@@ -137,6 +144,12 @@ export class LayerNormLayer extends Layer<LayerNormLayerSerialized> {
     }
     if (error_channels.length !== normalized.length)
       throw new Error(`LayerNormLayer expected ${normalized.length} error channels, got ${error_channels.length}`);
+
+    // the mask marks valid time steps (channels) and only applies to sequence
+    // inputs
+    if (mask != null && is_2d)
+      throw new Error("LayerNormLayer does not accept a mask with a Tensor2D error");
+    const mask_row = is_2d ? null : validate_step_mask(mask, error_channels.length, "LayerNormLayer");
 
     const cols = this.columns;
     const gamma_updates = Matrix.init(1, cols);
@@ -155,6 +168,13 @@ export class LayerNormLayer extends Layer<LayerNormLayerSerialized> {
       const rows = err.rows;
 
       const ne = Matrix.init(rows, cols);
+
+      // padded time steps carry no error: no contribution to the gamma/beta
+      // updates and a zero step of propagated error
+      if (mask_row != null && mask_row[ch] === 0) {
+        new_error_channels.push(ne);
+        continue;
+      }
 
       for (let i = 0; i < rows; i++) {
         const e = err.row(i);
@@ -197,6 +217,12 @@ export class LayerNormLayer extends Layer<LayerNormLayerSerialized> {
 
   get_number_parameters() {
     return 2 * this.columns;
+  }
+
+  // gamma and beta are normalization affine parameters; decaying them shrinks
+  // the normalized activations toward zero, so they opt out of weight decay
+  weight_decay_rates() {
+    return [0, 0];
   }
 
   param_matrices(): Matrix[] {

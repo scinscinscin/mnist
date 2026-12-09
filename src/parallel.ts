@@ -218,7 +218,11 @@ export class ParallelTrainer {
       const views: Matrix[] = [];
       for (const m of mats) {
         const reg = layout[idx++];
-        const view = Matrix.from_buffer(reg.rows, reg.cols, weightsF64.subarray(reg.offset, reg.offset + reg.rows * reg.cols));
+        const view = Matrix.from_buffer(
+          reg.rows,
+          reg.cols,
+          weightsF64.subarray(reg.offset, reg.offset + reg.rows * reg.cols),
+        );
         views.push(view);
         mainParamViews.push(view);
       }
@@ -249,6 +253,7 @@ export class ParallelTrainer {
     const loss_fn = (nn as any).loss_fn;
     const lossType = loss_fn?.constructor?.name ?? "";
     const labal_count = loss_fn?.labal_count ?? 0;
+    const label_smoothing = loss_fn?.label_smoothing ?? 0;
 
     for (let w = 0; w < numWorkers; w++) {
       const worker = new Worker(path.join(__dirname, "worker.ts"), {
@@ -272,6 +277,7 @@ export class ParallelTrainer {
           maskOffsets,
           lossType,
           labal_count,
+          label_smoothing,
         },
       });
       let resolveReady: () => void = () => {};
@@ -340,7 +346,7 @@ export class ParallelTrainer {
   }
 
   /** Run one epoch data-parallel. Returns [loss, time] like run_epoch. */
-  async runEpoch(epoch_index: number, config: TrainingConfig): Promise<readonly [number, number]> {
+  async runEpoch(epoch_index: number, config: TrainingConfig<any>): Promise<readonly [number, number]> {
     const batch_size = config.batch_size ?? 32;
     const lr = config.learning_rate;
     if (lr == null || typeof lr === "number") {
@@ -390,7 +396,9 @@ export class ParallelTrainer {
         const grads: Matrix[] = [];
         for (let m = 0; m < cnt; m++) {
           const reg = this.layout[matIdx + m];
-          grads.push(Matrix.from_buffer(reg.rows, reg.cols, combined.subarray(reg.offset, reg.offset + reg.rows * reg.cols)));
+          grads.push(
+            Matrix.from_buffer(reg.rows, reg.cols, combined.subarray(reg.offset, reg.offset + reg.rows * reg.cols)),
+          );
         }
         patches.push(layer.make_patch(grads));
         matIdx += cnt;

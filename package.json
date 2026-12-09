@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "tsx": "^4.23.15",
-    "@scinorandex/slex": "^0.2.0",
+    "@scinorandex/slex": "^0.3.0",
     "@scinorandex/sparse": "^0.1.6",
     "@scinorandex/embeddings": "^0.0.1",
     "@types/node": "^26.6.6",

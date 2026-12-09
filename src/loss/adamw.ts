@@ -73,9 +73,8 @@ export class WarmupDecay implements Scheduler {
   }
 
   lr(step: number): number {
-    if (this.warmup_steps > 0 && step <= this.warmup_steps) {
-      return this.base_lr * (step / this.warmup_steps);
-    }
+    if (this.warmup_steps > 0 && step <= this.warmup_steps) return this.base_lr * (step / this.warmup_steps);
+
     const t = Math.min(1, (step - this.warmup_steps) / this.decay_steps);
     const cosine = (1 + Math.cos(Math.PI * t)) / 2;
     return this.min_lr + (this.base_lr - this.min_lr) * cosine;
@@ -127,6 +126,17 @@ export class AdamW extends Optimizer {
     for (let i = 0; i < layers.length; i++) layers[i].accept_inplace(this, patches[i]);
   }
 
+  /**
+   * Weight decay for one parameter of a layer: the layer's own rate for that
+   * parameter (see Layer.weight_decay_rates) when it declares one, otherwise
+   * the optimizer's default weight decay.
+   */
+  private decay_rate(layer: Layer, pair_index: number): number {
+    const rates = layer.weight_decay_rates();
+    if (rates != null && pair_index < rates.length) return rates[pair_index];
+    return this.weight_decay;
+  }
+
   // Advance the optimizer state and return the updated weight matrix for each
   // (weights, gradient) pair, in the same order as the input pairs.
   step_pairs(layer: Layer, pairs: [Matrix, Matrix][]): Matrix[] {
@@ -143,6 +153,7 @@ export class AdamW extends Optimizer {
     const bias_correction_1 = 1 - Math.pow(this.beta1, this.t);
     const bias_correction_2 = 1 - Math.pow(this.beta2, this.t);
     const lr = this.scheduler?.lr(this.t) ?? this.learning_rate;
+    const decay_rates = pairs.map((_, i) => this.decay_rate(layer, i));
 
     return pairs.map(([weights, gradient], i) => {
       const state = states[i];
@@ -154,6 +165,7 @@ export class AdamW extends Optimizer {
       const gdata = gradient.data;
       const wdata = weights.data;
       const udata = updated.data;
+      const wd = decay_rates[i];
       for (let idx = 0; idx < n; idx++) {
         const m = this.beta1 * mdata[idx] + (1 - this.beta1) * gdata[idx];
         const v = this.beta2 * vdata[idx] + (1 - this.beta2) * gdata[idx] * gdata[idx];
@@ -163,8 +175,7 @@ export class AdamW extends Optimizer {
         const m_hat = m / bias_correction_1;
         const v_hat = v / bias_correction_2;
 
-        udata[idx] =
-          wdata[idx] + (lr * m_hat) / (Math.sqrt(v_hat) + this.epsilon) - lr * this.weight_decay * wdata[idx];
+        udata[idx] = wdata[idx] + (lr * m_hat) / (Math.sqrt(v_hat) + this.epsilon) - lr * wd * wdata[idx];
       }
 
       return updated;
@@ -186,6 +197,7 @@ export class AdamW extends Optimizer {
     const bias_correction_1 = 1 - Math.pow(this.beta1, this.t);
     const bias_correction_2 = 1 - Math.pow(this.beta2, this.t);
     const lr = this.scheduler?.lr(this.t) ?? this.learning_rate;
+    const decay_rates = pairs.map((_, i) => this.decay_rate(layer, i));
 
     for (let i = 0; i < pairs.length; i++) {
       const [weights, gradient] = pairs[i];
@@ -195,6 +207,7 @@ export class AdamW extends Optimizer {
       const vdata = state.v.data;
       const gdata = gradient.data;
       const wdata = weights.data;
+      const wd = decay_rates[i];
       for (let idx = 0; idx < n; idx++) {
         const m = this.beta1 * mdata[idx] + (1 - this.beta1) * gdata[idx];
         const v = this.beta2 * vdata[idx] + (1 - this.beta2) * gdata[idx] * gdata[idx];
@@ -204,8 +217,7 @@ export class AdamW extends Optimizer {
         const m_hat = m / bias_correction_1;
         const v_hat = v / bias_correction_2;
 
-        wdata[idx] =
-          wdata[idx] + (lr * m_hat) / (Math.sqrt(v_hat) + this.epsilon) - lr * this.weight_decay * wdata[idx];
+        wdata[idx] = wdata[idx] + (lr * m_hat) / (Math.sqrt(v_hat) + this.epsilon) - lr * wd * wdata[idx];
       }
     }
   }

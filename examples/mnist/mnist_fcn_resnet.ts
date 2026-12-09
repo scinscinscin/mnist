@@ -27,9 +27,13 @@ nn.add_layer(new FullyConnectedLayer(784, 64, sigmoid, seed))
 nn.describe({ rows: 1, columns: 784 });
 
 const learning_rate = new AdamW();
-const config: TrainingConfig = { ...to_base_config(opts), learning_rate, best_weights: "weights_fcn_resnet_best.json" };
+const config: TrainingConfig<typeof benchmark> = {
+  ...to_base_config(opts),
+  learning_rate,
+  best_weights: "weights_fcn_resnet_best.json",
+};
 
 nn.train(shuffled_training, config).then(([_, epoch, benchmarks]) => {
-  writeFileSync("fcn_resnet_training_history.json", JSON.stringify({ epoch, benchmarks }));
+  writeFileSync("training_history_fcn_resnet.json", JSON.stringify({ epoch, benchmarks }));
   nn.save("weights_fcn_resnet.json", { best: true });
 });

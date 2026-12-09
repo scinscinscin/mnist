@@ -1,8 +1,8 @@
 import { TrainingConfig } from "../src/network";
 import { mulberry32, Seed } from "../src/utils/rng";
 import { create_command } from "./utils/command";
-import { fisher_yates, load_mnist } from "./utils/load_mnist";
-import { load_pos } from "./utils/load_pos";
+import { fisher_yates } from "./utils/load_mnist";
+import { load_pos_multiple } from "./utils/load_pos";
 
 export const parse_options = create_command({
   options: {
@@ -46,28 +46,21 @@ export const parse_options = create_command({
   },
 });
 
-export const to_base_config = (options: ReturnType<typeof parse_options>["opts"]): TrainingConfig => {
+export const to_base_config = (options: ReturnType<typeof parse_options>["opts"]): TrainingConfig<any> => {
   const { batch_size, benchmark_every, max_epochs } = options;
-  const ret: TrainingConfig = { batch_size, max_epochs, benchmark_every };
+  const ret: TrainingConfig<any> = { batch_size, max_epochs, benchmark_every };
   if (options.parallel != undefined && options.parallel > 0) ret.parallel = options.parallel;
   return ret;
 };
 
 export async function load_pos_dataset(config: { full_training_data: boolean; seed: Seed; sequence_length?: number }) {
   // Load the training and testing dataset, and make testing dataset us the same tag indices
-  const {
-    samples: all_training,
-    tags,
-    size: embedding_size,
-  } = await load_pos({ sequence_length: config.sequence_length });
-  const { samples: testing } = await load_pos({
-    path: "./datasets/pos/test.json",
-    existing_labels: tags,
-    sequence_length: config.sequence_length,
-  });
+  const { samples, embedding_size, tags } = await load_pos_multiple(
+    { training: "./datasets/pos/train.json", testing: "./datasets/pos/test.json" },
+    config.sequence_length,
+    config.full_training_data == true ? undefined : 6144,
+  );
 
-  const training = config.full_training_data ? all_training : all_training.filter((x, i) => i < 6144);
-  const shuffled_training = fisher_yates(training, mulberry32(config.seed));
-
-  return { training: shuffled_training, testing, tags, embedding_size };
+  const shuffled_training = fisher_yates(samples.training, mulberry32(config.seed));
+  return { training: shuffled_training, testing: samples.testing, tags, embedding_size };
 }

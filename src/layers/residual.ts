@@ -44,11 +44,11 @@ export class ResidualLayer extends Layer<ResidualLayerSerialized> {
       throw new Error(`ResidualLayer mixing must be "additive" or "dense", got "${mixing}"`);
   }
 
-  forward(input: Tensor): ResidualLayerOutput {
+  forward(input: Tensor, mask?: Tensor2D): ResidualLayerOutput {
     if (input instanceof Tensor2D == false && input instanceof Tensor3D == false)
       throw new Error("Input not suitable for ResidualLayer.");
 
-    const internal_output = this.internal_layer.forward(input);
+    const internal_output = this.internal_layer.forward(input, mask);
     const internal_tensor = internal_output.get_output();
 
     const output =
@@ -101,7 +101,7 @@ export class ResidualLayer extends Layer<ResidualLayerSerialized> {
     return new Tensor3D(all);
   }
 
-  get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
+  get_updates(error: Tensor, propogation_output: LayerPropogationOutput, mask?: Tensor2D) {
     if (propogation_output instanceof ResidualLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
 
@@ -114,7 +114,7 @@ export class ResidualLayer extends Layer<ResidualLayerSerialized> {
       // output = input + f(input), so the error reaches the input directly
       // (the identity path) and through the internal layer; the internal
       // layer receives the same error tensor it produced output for
-      const { new_error: internal_error, patch } = this.internal_layer.get_updates(error, internal_output);
+      const { new_error: internal_error, patch } = this.internal_layer.get_updates(error, internal_output, mask);
       return { new_error: add_tensors(error, internal_error), patch };
     }
 
@@ -135,7 +135,7 @@ export class ResidualLayer extends Layer<ResidualLayerSerialized> {
 
     const internal_error_tensor =
       internal_tensor instanceof Tensor2D ? new Tensor2D(internal_error[0]) : new Tensor3D(internal_error);
-    const { patch } = this.internal_layer.get_updates(internal_error_tensor, internal_output);
+    const { patch } = this.internal_layer.get_updates(internal_error_tensor, internal_output, mask);
 
     const new_error = input instanceof Tensor2D ? new Tensor2D(input_error[0]) : new Tensor3D(input_error);
     return { new_error, patch };

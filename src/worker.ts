@@ -8,6 +8,7 @@ import { ClassificationCrossEntropy2D } from "./loss/classification_2d";
 // the architecture can be rebuilt on the worker side.
 import "./layers/convolutional";
 import "./layers/fully_connected";
+import "./layers/dropout";
 import "./layers/sequential";
 import "./layers/lstm";
 import "./layers/gru";
@@ -48,6 +49,7 @@ type InitMessage = {
   maskOffsets: number[] | null;
   lossType: string;
   labal_count: number;
+  label_smoothing: number;
 };
 
 // Rebuild a Tensor from a flat Float32 region of the dataset buffer. For "3d"
@@ -87,9 +89,10 @@ function mask_from_region(idx: number): Tensor2D | undefined {
   return new Tensor2D(Matrix.from_buffer(region.rows, len / region.rows, f64));
 }
 
-function make_loss(lossType: string, labal_count: number): any {
+function make_loss(lossType: string, labal_count: number, label_smoothing: number): any {
   if (lossType === "ClassificationCrossEntropy1D") return new ClassificationCrossEntropy1D([], labal_count);
-  if (lossType === "ClassificationCrossEntropy2D") return new ClassificationCrossEntropy2D([], labal_count);
+  if (lossType === "ClassificationCrossEntropy2D")
+    return new ClassificationCrossEntropy2D([], labal_count, null, label_smoothing);
   throw new Error(`Worker does not know loss type "${lossType}"`);
 }
 
@@ -121,7 +124,7 @@ let accum: Matrix[];
 let accumLayerOffset: number[]; // per layer: start index into accum
 
 function setup(msg: InitMessage) {
-  loss_fn = make_loss(msg.lossType, msg.labal_count);
+  loss_fn = make_loss(msg.lossType, msg.labal_count, msg.label_smoothing ?? 0);
   nn = NeuralNetwork.from_serialized(loss_fn, msg.layers);
   layout = msg.layout;
   layerParamCounts = msg.layerParamCounts;
@@ -193,7 +196,7 @@ function process_batch(indices: number[]) {
     // training path.
     const mask = mask_from_region(idx);
     const pred = nn.forward(input, mask);
-    loss += loss_fn.compute_loss(label, pred.final);
+    loss += loss_fn.compute_loss(label, pred.final, mask);
 
     // get_updates returns one patch per layer, last layer first.
     const patches = nn.get_updates(label, pred, mask);

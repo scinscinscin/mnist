@@ -1,5 +1,15 @@
 import { Matrix, MatrixSerialized } from "../matrix";
-import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor3D, register_layer } from "../network";
+import {
+  Description,
+  Layer,
+  LayerPropogationOutput,
+  Patch,
+  Tensor,
+  Tensor2D,
+  Tensor3D,
+  register_layer,
+  validate_step_mask,
+} from "../network";
 import type { Optimizer } from "../loss/adamw";
 import { Seed, create_seed } from "../utils/rng";
 
@@ -31,13 +41,14 @@ export class PositionalEmbeddingLayer extends Layer<PositionalEmbeddingLayerSeri
     this.matrix = Matrix.from_uniform(sequence_length, embedding_size, seed, 1 / Math.sqrt(embedding_size));
   }
 
-  forward(input: Tensor, mask?: Tensor): PositionalEmbeddingLayerOutput {
+  forward(input: Tensor, mask?: Tensor2D): PositionalEmbeddingLayerOutput {
     if (input instanceof Tensor3D == false) throw new Error("Input not suitable for PositionalEmbeddingLayer.");
 
     const input_steps = input.matrix;
     if (input_steps.length === 0) throw new Error("PositionalEmbeddingLayer expects at least one time step");
     if (input_steps.length != this.sequence_length)
       throw new Error(`PositionalEmbeddingLayer expects ${this.sequence_length} time steps, got ${input_steps.length}`);
+    validate_step_mask(mask, input_steps.length, "PositionalEmbeddingLayer");
 
     const { rows: step_rows, cols: step_cols } = input_steps[0];
     if (input_steps.some((step) => step.rows !== step_rows || step.cols !== step_cols))
@@ -60,7 +71,7 @@ export class PositionalEmbeddingLayer extends Layer<PositionalEmbeddingLayerSeri
     return new PositionalEmbeddingLayerOutput(output_steps);
   }
 
-  get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
+  get_updates(error: Tensor, propogation_output: LayerPropogationOutput, mask?: Tensor2D) {
     if (error instanceof Tensor3D == false || propogation_output instanceof PositionalEmbeddingLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
 
@@ -76,15 +87,29 @@ export class PositionalEmbeddingLayer extends Layer<PositionalEmbeddingLayerSeri
         throw new Error(
           `PositionalEmbeddingLayer expected error rows of ${this.embedding_size} columns, got ${error_steps[t].cols}`,
         );
+    const mask_row = validate_step_mask(mask, error_steps.length, "PositionalEmbeddingLayer");
 
     // output_t = input_t + pos_t, so -dL/dpos_t = the error at step t for the
     // positions present in the input; positions beyond the input length get
     // no update (they stay zero)
     const updates = Matrix.init(this.sequence_length, this.embedding_size);
     const u = updates.data;
-    for (let t = 0; t < error_steps.length; t++) u.set(error_steps[t].row(0), t * this.embedding_size);
+    for (let t = 0; t < error_steps.length; t++) {
+      // padded steps carry no error, so their embeddings get no update
+      if (mask_row != null && mask_row[t] === 0) continue;
+      u.set(error_steps[t].row(0), t * this.embedding_size);
+    }
 
-    // the input passes through unchanged, so the error propagates as-is
+    // the input passes through unchanged, so the error propagates as-is;
+    // with a mask, padding steps are zeroed so they don't train the layers
+    // before this one
+    if (mask_row != null) {
+      const new_error_steps = [] as Matrix[];
+      for (let t = 0; t < error_steps.length; t++)
+        new_error_steps.push(mask_row[t] === 0 ? Matrix.init(1, this.embedding_size) : error_steps[t]);
+      return { new_error: new Tensor3D(new_error_steps), patch: new PositionalEmbeddingLayerPatch(updates) };
+    }
+
     return { new_error: error, patch: new PositionalEmbeddingLayerPatch(updates) };
   }
 
@@ -114,6 +139,12 @@ export class PositionalEmbeddingLayer extends Layer<PositionalEmbeddingLayerSeri
 
   get_number_parameters() {
     return this.sequence_length * this.embedding_size;
+  }
+
+  // positional embeddings are lookup-table-like parameters; decaying them
+  // biases every position toward zero, so they opt out of weight decay
+  weight_decay_rates() {
+    return [0];
   }
 
   param_matrices(): Matrix[] {

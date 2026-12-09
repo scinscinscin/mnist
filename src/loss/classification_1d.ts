@@ -1,7 +1,14 @@
 import { Benchmarker, NeuralNetwork, Sample, Tensor, Tensor2D } from "../network";
 import { compute_label_metrics, macro_average, pct } from "../metrics";
 
-export class ClassificationCrossEntropy1D extends Benchmarker {
+type ClassificationCrossEntropy1DStats = {
+  accuracy: number;
+  precision: number;
+  recall: number;
+  f1: number;
+};
+
+export class ClassificationCrossEntropy1D extends Benchmarker<ClassificationCrossEntropy1DStats> {
   constructor(
     public readonly samples: Sample[],
     public readonly labal_count: number,
@@ -27,7 +34,7 @@ export class ClassificationCrossEntropy1D extends Benchmarker {
     return loss;
   }
 
-  benchmark(nn: NeuralNetwork): [number, { [key: string]: number }] {
+  benchmark(nn: NeuralNetwork): [number, ClassificationCrossEntropy1DStats] {
     const correct_per_label = new Array(this.labal_count).fill(0);
     const predicted_per_label = new Array(this.labal_count).fill(0);
     const total_per_label = new Array(this.labal_count).fill(0);

@@ -1,7 +1,17 @@
 import { Matrix, MatrixSerialized } from "../../matrix";
-import { Description, Layer, LayerPropogationOutput, Patch, Tensor, Tensor3D, register_layer } from "../../network";
+import {
+  Description,
+  Layer,
+  LayerPropogationOutput,
+  Patch,
+  Tensor,
+  Tensor2D,
+  Tensor3D,
+  register_layer,
+  validate_step_mask,
+} from "../../network";
 import type { Optimizer } from "../../loss/adamw";
-import { Seed, create_seed } from "../../utils/rng";
+import { Seed, create_seed, mulberry32 } from "../../utils/rng";
 
 // Multi-head scaled dot-product self-attention over a whole sequence. The input is a
 // Tensor3D of T steps, each a 1 x input_size row, and the output is T steps of
@@ -15,6 +25,14 @@ import { Seed, create_seed } from "../../utils/rng";
 // back to the input dimension by W_o (n * d x input_size):
 //   Y = O W_o
 //
+// When dropout_rate is in (0, 1], each head's attention matrix (after the
+// padding mask) is additionally subjected to inverted dropout: every entry is
+// kept with probability 1 - dropout_rate and the kept entries are rescaled by
+// 1 / (1 - dropout_rate), so the expectation of the dropped matrix equals the
+// original. The per-entry mask is stored with the forward activations and
+// reused in get_updates, so the gradients flow through exactly the same mask.
+// A dropout_rate of 0 disables this and the layer behaves exactly as before.
+//
 // Backpropagation follows the codebase convention: the incoming "error" is the
 // negative loss gradient (-dL/doutput) and get_updates returns the negative
 // gradients (-dL/dW as the patch, -dL/dinput as new_error), so Layer.update /
@@ -26,13 +44,22 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
   W_value: Matrix[] = [];
   W_projection: Matrix; // (n * d) x input_size output projection
 
+  // dedicated RNG for the dropout masks, derived from the (already advanced)
+  // seed so every layer gets a distinct but deterministic stream; null when
+  // dropout is disabled
+  private dropout_rng: (() => number) | null = null;
+
   constructor(
     public readonly input_size: number,
     public readonly head_dim: number,
     public readonly head_count: number,
     seed: Seed,
+    public readonly dropout_rate: number = 0,
   ) {
     super();
+
+    if (dropout_rate < 0 || dropout_rate > 1)
+      throw new Error(`SelfAttentionLayer dropout_rate must be between 0 and 1, got ${dropout_rate}`);
 
     const scale = 1 / Math.sqrt(input_size);
     for (let h = 0; h < head_count; h++) {
@@ -46,9 +73,14 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
       seed,
       1 / Math.sqrt(head_count * head_dim),
     );
+
+    // only set up the dropout stream when it is actually used, so a
+    // dropout_rate of 0 leaves the seed stream (and hence all downstream
+    // behaviour) untouched
+    if (dropout_rate > 0) this.dropout_rng = mulberry32(seed);
   }
 
-  forward(input: Tensor): SelfAttentionLayerOutput {
+  forward(input: Tensor, mask?: Tensor2D): SelfAttentionLayerOutput {
     if (input instanceof Tensor3D == false) throw new Error("Input not suitable for SelfAttentionLayer.");
 
     const input_steps = input.matrix;
@@ -62,6 +94,10 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
     if (step_cols !== this.input_size)
       throw new Error(`SelfAttentionLayer has mismatch between input ${this.input_size} and ${step_cols}`);
 
+    // optional 1 x T mask marking which time steps are valid; padded steps
+    // must not receive attention from the valid ones
+    const mask_row = validate_step_mask(mask, input_steps.length, "SelfAttentionLayer");
+
     // X stacks all steps into a T x input_size matrix
     const X = Matrix.from_existing(input_steps.map((step) => step.row(0)));
     const num_steps = X.rows;
@@ -70,8 +106,10 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
     const Q_heads = [] as Matrix[];
     const K_heads = [] as Matrix[];
     const V_heads = [] as Matrix[];
-    const A_heads = [] as Matrix[];
+    const A_heads = [] as Matrix[]; // pre-dropout attention (after padding mask), rows sum to 1
     const O_heads = [] as Matrix[];
+    // per-head T x T dropout masks (0/1); null when dropout is disabled
+    const D_heads: Matrix[] | null = this.dropout_rate > 0 ? [] : null;
 
     for (let head_idx = 0; head_idx < this.head_count; head_idx++) {
       // Q K V are T x d
@@ -84,10 +122,25 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
       const S = Query.multiply(Key.transpose()).multiply_scalar(scale);
 
       // A retains the same dimension as S and answers how much each token influences the other
-      const Attention = softmax_rows(S);
+      let Attention = softmax_rows(S);
+      if (mask_row != null) Attention = mask_attention(Attention, mask_row);
+
+      // optional inverted dropout on the attention weights: every entry is kept
+      // with probability keep_prob and the kept ones are rescaled by
+      // 1 / keep_prob, so the expected value of the dropped matrix equals A;
+      // the mask is stored so get_updates reuses exactly the same one
+      let Attention_out = Attention;
+      if (D_heads != null) {
+        const keep_prob = 1 - this.dropout_rate;
+        const D = Matrix.init(num_steps, num_steps);
+        const rng = this.dropout_rng!;
+        for (let i = 0; i < D.data.length; i++) D.data[i] = rng() < keep_prob ? 1 : 0;
+        D_heads.push(D);
+        Attention_out = elementwise_scaled(Attention, D, keep_prob);
+      }
 
       // O_h dimensions is T x d
-      const O_h = Attention.multiply(Value);
+      const O_h = Attention_out.multiply(Value);
 
       Q_heads.push(Query);
       K_heads.push(Key);
@@ -112,14 +165,14 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
     const output_steps = [] as Matrix[];
     for (let t = 0; t < num_steps; t++) output_steps.push(Matrix.from_existing([Y.row(t)]));
 
-    return new SelfAttentionLayerOutput(X, Q_heads, K_heads, V_heads, A_heads, O_concat, output_steps);
+    return new SelfAttentionLayerOutput(X, Q_heads, K_heads, V_heads, A_heads, D_heads, O_concat, output_steps);
   }
 
-  get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
+  get_updates(error: Tensor, propogation_output: LayerPropogationOutput, mask?: Tensor2D) {
     if (error instanceof Tensor3D == false || propogation_output instanceof SelfAttentionLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
 
-    const { X, Q_heads, K_heads, V_heads, A_heads, O_concat } = propogation_output;
+    const { X, Q_heads, K_heads, V_heads, A_heads, D_heads, O_concat } = propogation_output;
     const num_steps = X.rows;
 
     const error_steps = error.matrix;
@@ -136,6 +189,17 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
 
     // E stacks the error rows: T x input_size
     const E = Matrix.from_existing(error_steps.map((step) => step.row(0)));
+
+    // padded steps carry no error. Zeroing their rows also zeros every
+    // downstream gradient term (e_A, e_S, e_Q/e_K/e_V, the weight updates and
+    // dX), since all of them derive from E and the masked attention rows
+    const mask_row = validate_step_mask(mask, num_steps, "SelfAttentionLayer");
+    if (mask_row != null) {
+      const e = E.data;
+      for (let t = 0; t < num_steps; t++) {
+        if (mask_row[t] === 0) for (let j = 0; j < this.input_size; j++) e[t * this.input_size + j] = 0;
+      }
+    }
 
     // backprop through the output projection: e_O = E W_o^T (T x n * d),
     // dW_o = O^T E (n * d x input_size)
@@ -161,10 +225,17 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
       const Q = Q_heads[h];
       const K = K_heads[h];
       const V = V_heads[h];
-      const A = A_heads[h];
+      const A = A_heads[h]; // pre-dropout attention, as used by the softmax Jacobian
+      const D = D_heads != null ? D_heads[h] : null; // this head's dropout mask
+      const keep_prob = 1 - this.dropout_rate;
 
-      // error wrt the attention matrix: e_A = E_h V^T (T x T)
-      const e_A = E_h.multiply(V.transpose());
+      // error wrt the attention matrix used to produce O_h: e_A_drop = E_h V^T (T x T)
+      const e_A_drop = E_h.multiply(V.transpose());
+
+      // chain the error back through the inverted dropout to the pre-dropout
+      // attention: e_A = e_A_drop * D / keep_prob (elementwise); identical to
+      // e_A_drop when no dropout was applied in the forward
+      const e_A = D != null ? elementwise_scaled(e_A_drop, D, keep_prob) : e_A_drop;
 
       // row-wise softmax Jacobian in the (negative) error convention:
       // e_S = sqrt(d) * A o (e_A - rowsum(e_A A))   [scale 1/sqrt(d) from S]
@@ -183,7 +254,9 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
 
       const e_Q = e_S.multiply(K);
       const e_K = e_S.transpose().multiply(Q);
-      const e_V = A.transpose().multiply(E_h);
+      // O_h was computed from the dropped attention, so the error flowing to V
+      // must go through the same mask
+      const e_V = (D != null ? elementwise_scaled(A, D, keep_prob) : A).transpose().multiply(E_h);
 
       W_q_updates.push(X.transpose().multiply(e_Q));
       W_k_updates.push(X.transpose().multiply(e_K));
@@ -264,7 +337,7 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
   }
 
   get_params() {
-    return { input_size: this.input_size, d: this.head_dim, n: this.head_count };
+    return { input_size: this.input_size, d: this.head_dim, n: this.head_count, dropout_rate: this.dropout_rate };
   }
 
   get_number_parameters() {
@@ -325,10 +398,43 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
     if (c.columns !== this.input_size)
       throw new Error(`SelfAttentionLayer has mismatch between input ${this.input_size} and ${c.columns}`);
 
-    const str = `SelfAttentionLayer (${c.channels} steps, ${this.input_size} -> ${this.input_size}, ${this.head_count} heads x ${this.head_dim})`;
+    const dropout = this.dropout_rate > 0 ? `, dropout ${this.dropout_rate}` : "";
+    const str = `SelfAttentionLayer (${c.channels} steps, ${this.input_size} -> ${this.input_size}, ${this.head_count} heads x ${this.head_dim}${dropout})`;
     const next: Description = { rows: 1, columns: this.input_size, channels: c.channels };
     return { str, next };
   }
+}
+
+// Keep attention away from padded steps: zero the attention columns of the
+// padding steps and renormalize each row over the valid steps, so the rows
+// still sum to 1. Equivalent to masking S with -inf before the softmax,
+// without the NaN edge cases; a row with no valid steps is left as zeros.
+// Mutates `a` in place (it must be a fresh matrix from softmax_rows).
+function mask_attention(a: Matrix, mask_row: Float64Array): Matrix {
+  const r = a.data;
+  for (let i = 0; i < a.rows; i++) {
+    const off = i * a.cols;
+    let sum = 0;
+    for (let j = 0; j < a.cols; j++) {
+      if (mask_row[j] === 0) r[off + j] = 0;
+      else sum += r[off + j];
+    }
+    if (sum > 0) for (let j = 0; j < a.cols; j++) r[off + j] /= sum;
+  }
+  return a;
+}
+
+// Elementwise x * y / keep_prob into a fresh matrix. With a 0/1 mask this is
+// the inverted-dropout rescaling; when keep_prob is 0 the mask is all zeros and
+// the result is left zeroed (matching the degenerate dropout_rate == 1 case,
+// where the forward also produces a zeroed matrix).
+function elementwise_scaled(x: Matrix, y: Matrix, keep_prob: number): Matrix {
+  const out = Matrix.init(x.rows, x.cols);
+  const o = out.data;
+  const xv = x.data;
+  const yv = y.data;
+  if (keep_prob > 0) for (let i = 0; i < o.length; i++) o[i] = (xv[i] * yv[i]) / keep_prob;
+  return out;
 }
 
 // row-wise softmax with max subtraction for numerical stability
@@ -353,7 +459,8 @@ export class SelfAttentionLayerOutput extends LayerPropogationOutput {
     public readonly Q_heads: Matrix[], // T x d per head
     public readonly K_heads: Matrix[], // T x d per head
     public readonly V_heads: Matrix[], // T x d per head
-    public readonly A_heads: Matrix[], // T x T per head, rows sum to 1
+    public readonly A_heads: Matrix[], // T x T per head, rows sum to 1 (pre-dropout)
+    public readonly D_heads: Matrix[] | null, // T x T per head dropout mask (0/1), null when disabled
     public readonly O_concat: Matrix, // T x (n * d), concatenated head outputs
     public readonly output_steps: Matrix[], // 1 x input_size per step
   ) {
@@ -413,12 +520,17 @@ export interface SelfAttentionLayerSerialized {
 }
 
 // Rebuild a SelfAttentionLayer from its serialized head weights; input_size,
-// d and n are derived from the matrix shapes
-export function self_attention_layer_from_serialized(data: SelfAttentionLayerSerialized): SelfAttentionLayer {
+// d and n are derived from the matrix shapes. dropout_rate comes from the
+// params section (default 0, so weights files written before dropout existed
+// still load as no-dropout layers).
+export function self_attention_layer_from_serialized(
+  data: SelfAttentionLayerSerialized,
+  dropout_rate = 0,
+): SelfAttentionLayer {
   const n = data.W_q.length;
   const d = data.W_q[0].cols;
   const input_size = data.W_q[0].rows;
-  const layer = new SelfAttentionLayer(input_size, d, n, create_seed(0));
+  const layer = new SelfAttentionLayer(input_size, d, n, create_seed(0), dropout_rate);
   layer.W_query = data.W_q.map((m) => Matrix.from_existing(m.data));
   layer.W_key = data.W_k.map((m) => Matrix.from_existing(m.data));
   layer.W_value = data.W_v.map((m) => Matrix.from_existing(m.data));
@@ -426,4 +538,6 @@ export function self_attention_layer_from_serialized(data: SelfAttentionLayerSer
   return layer;
 }
 
-register_layer("SelfAttentionLayer", (data) => self_attention_layer_from_serialized(data));
+register_layer("SelfAttentionLayer", (data) =>
+  self_attention_layer_from_serialized(data, data.params?.dropout_rate ?? 0),
+);

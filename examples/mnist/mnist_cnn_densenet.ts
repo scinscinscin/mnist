@@ -45,13 +45,13 @@ nn.add_layer(
 nn.describe({ rows: 28, columns: 28, channels: 1 });
 
 const learning_rate = new AdamW();
-const config: TrainingConfig = {
+const config: TrainingConfig<typeof benchmark> = {
   ...to_base_config(opts),
   learning_rate,
   best_weights: "weights_cnn_densenet_best.json",
 };
 
 nn.train(shuffled_training, config).then(([_, epoch, benchmarks]) => {
-  writeFileSync("cnn_densenet_training_history.json", JSON.stringify({ epoch, benchmarks }));
+  writeFileSync("training_history_cnn_densenet.json", JSON.stringify({ epoch, benchmarks }));
   nn.save("weights_cnn_densenet.json", { best: true });
 });

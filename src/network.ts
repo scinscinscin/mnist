@@ -22,7 +22,23 @@ export class Tensor3D extends Tensor {
   }
 }
 
-export type TrainingConfig = {
+/**
+ * Validate an optional per-time-step mask against a sequence of `num_steps`
+ * steps and return the mask row for the caller to use in its forward/backward
+ * pass. The mask is a 1 x T Tensor2D whose single row marks which time steps
+ * are valid (1) and which are padding (0); T must equal the sequence length.
+ * Returns null when no mask is given.
+ */
+export function validate_step_mask(mask: Tensor2D | undefined, num_steps: number, layer: string): Float64Array | null {
+  if (mask == null) return null;
+  if (mask instanceof Tensor2D == false) throw new Error(`${layer} expects a Tensor2D mask`);
+  const { rows, cols } = mask.matrix;
+  if (rows !== 1) throw new Error(`${layer} expects a 1 x T mask, got ${rows} x ${cols}`);
+  if (cols !== num_steps) throw new Error(`${layer} mask has ${cols} time steps but the input has ${num_steps}`);
+  return mask.matrix.row(0);
+}
+
+export type TrainingConfig<T extends Benchmarker<any>> = {
   max_epochs?: number;
   batch_size?: number;
   learning_rate?: number | Optimizer;
@@ -36,6 +52,20 @@ export type TrainingConfig = {
    * worker count is deterministic. Omit or 0 for serial training.
    */
   parallel?: number;
+  /**
+   * Score computed from the benchmark stats that drives best-weights selection
+   * and early stopping (e.g. `(stats) => stats.f1` to select on macro F1
+   * instead of the benchmark's primary figure). Defaults to the benchmark's
+   * primary return figure.
+   */
+  best_metric?: (stats: T extends Benchmarker<infer S> ? S : never) => number;
+  /**
+   * Stop training after this many consecutive benchmark evaluations without an
+   * improvement in the selection score. Counted in benchmark evaluations (so
+   * `benchmark_every` determines how many epochs each unit covers); unset or
+   * 0 disables early stopping.
+   */
+  early_stop_patience?: number;
 };
 
 export type SerializedLayer = {
@@ -61,9 +91,15 @@ export function layer_from_serialized(data: SerializedLayer): Layer {
 export abstract class LayerFunction {
   abstract use(nn: NeuralNetwork): NeuralNetwork;
 }
-type TrainingOutput = [NeuralNetwork, { loss: number; time: number }[], { epoch: number; stats: any }[]];
-export class NeuralNetwork {
-  constructor(private readonly loss_fn: Benchmarker) {}
+
+export type TrainingOutput<ReturnedStatistics> = [
+  NeuralNetwork<ReturnedStatistics>,
+  { loss: number; time: number }[],
+  { epoch: number; stats: ReturnedStatistics }[],
+];
+
+export class NeuralNetwork<ReturnedStatistics = any> {
+  constructor(private readonly loss_fn: Benchmarker<ReturnedStatistics>) {}
 
   layers: Layer[] = [];
 
@@ -88,7 +124,7 @@ export class NeuralNetwork {
   }
 
   get_updates(label: Tensor, a: ReturnType<NeuralNetwork["forward"]>, mask?: Tensor2D) {
-    let error: Tensor = this.loss_fn.compute_error(label, a.final);
+    let error: Tensor = this.loss_fn.compute_error(label, a.final, mask);
     const layer_updates: Patch[] = [];
 
     for (let layer_idx = this.layers.length - 1; layer_idx >= 0; layer_idx--) {
@@ -126,7 +162,7 @@ export class NeuralNetwork {
 
   // Rebuild a network from a weights file written by save. The loss function
   // is not part of the file (it owns the benchmark data), so it is passed in.
-  static load(file: string, loss_fn: Benchmarker): NeuralNetwork {
+  static load(file: string, loss_fn: Benchmarker<any>): NeuralNetwork {
     // Each layer module self-registers its factory on import. In a CommonJS
     // environment (tsx) we require them here so a weights file can be loaded
     // without the caller importing every layer; in environments where require
@@ -137,6 +173,7 @@ export class NeuralNetwork {
       for (const m of [
         "./layers/convolutional",
         "./layers/fully_connected",
+        "./layers/dropout",
         "./layers/layernorm",
         "./layers/positional_embedding",
         "./layers/sequential",
@@ -162,7 +199,7 @@ export class NeuralNetwork {
   // write/serialize produce). The parallel workers use this to rebuild the
   // architecture on their side before pointing their parameters at the shared
   // buffer.
-  static from_serialized(loss_fn: Benchmarker, layers: SerializedLayer[]): NeuralNetwork {
+  static from_serialized(loss_fn: Benchmarker<any>, layers: SerializedLayer[]): NeuralNetwork {
     const nn = new NeuralNetwork(loss_fn);
     for (const data of layers) {
       nn.layers.push(layer_from_serialized(data));
@@ -188,7 +225,7 @@ export class NeuralNetwork {
     return this.layers.reduce((sum, layer) => sum + layer.get_number_parameters(), 0);
   }
 
-  private run_epoch(samples: Sample[], epoch_index: number, config?: TrainingConfig) {
+  private run_epoch(samples: Sample[], epoch_index: number, config?: TrainingConfig<Benchmarker<ReturnedStatistics>>) {
     const batch_size = config?.batch_size ?? 32;
     const learning_rate = config?.learning_rate ?? 1.0;
 
@@ -207,7 +244,7 @@ export class NeuralNetwork {
         const sample = chunk[sample_index];
 
         const pred = this.forward(sample.input, sample.mask);
-        batch_loss += this.loss_fn.compute_loss(sample.label, pred.final);
+        batch_loss += this.loss_fn.compute_loss(sample.label, pred.final, sample.mask);
 
         const sample_update = this.get_updates(sample.label, pred, sample.mask);
         if (cumulative_patches == null) {
@@ -250,7 +287,10 @@ export class NeuralNetwork {
   }
 
   trained_best_weights: { file: string; acc: number } | null = null;
-  train(samples: Sample[], config?: TrainingConfig): Promise<TrainingOutput> {
+  train(
+    samples: Sample[],
+    config?: TrainingConfig<Benchmarker<ReturnedStatistics>>,
+  ): Promise<TrainingOutput<ReturnedStatistics>> {
     // Data-parallel path: returns a promise; the serial path below stays
     // synchronous and returns `this` so existing call sites keep working.
     if (config?.parallel) return this.train_parallel(samples, config);
@@ -258,8 +298,12 @@ export class NeuralNetwork {
     const max_epochs = config?.max_epochs ?? 100;
     const benchmark_every = config?.benchmark_every ?? 10;
     const best_weights = config?.best_weights;
+    const best_metric = config?.best_metric;
+    const patience = config?.early_stop_patience;
+
     let last_overall_pct = null as number | null;
-    let best_pct = -1;
+    let best_score = -Infinity;
+    let stalled_evaluations = 0;
 
     const epoch_history = [] as { loss: number; time: number }[];
     const benchmark_history = [] as { epoch: number; stats: any }[];
@@ -273,13 +317,25 @@ export class NeuralNetwork {
         benchmark_history.push({ epoch: i, stats });
 
         if (last_overall_pct == null || last_overall_pct <= figures) last_overall_pct = figures;
-        // else break;
 
-        if (best_weights != null && figures > best_pct) {
-          best_pct = figures;
-          this.write(best_weights);
-          this.trained_best_weights = { file: best_weights, acc: figures };
-          console.log(`Best weights (accuracy ${figures.toFixed(1)}% at epoch ${i}) saved to ${best_weights}`);
+        // the selection score (the benchmark figure, or best_metric over the
+        // stats) drives both best-weights saving and early stopping
+        const score = best_metric != null ? best_metric(stats) : figures;
+        if (score > best_score) {
+          best_score = score;
+          stalled_evaluations = 0;
+          
+          if (best_weights != null) {
+            this.write(best_weights);
+            this.trained_best_weights = { file: best_weights, acc: figures };
+            console.log(`Best weights (score ${score.toFixed(4)} at epoch ${i}) saved to ${best_weights}`);
+          }
+        } else {
+          stalled_evaluations++;
+          if (patience != null && patience > 0 && stalled_evaluations >= patience) {
+            console.log(`Early stopping at epoch ${i}: no score improvement in ${patience} benchmark evaluation(s)`);
+            break;
+          }
         }
       }
     }
@@ -293,12 +349,18 @@ export class NeuralNetwork {
    * and the optimizer is applied on the main thread, so a given worker count
    * is deterministic. Returns a promise (the serial path is synchronous).
    */
-  private async train_parallel(samples: Sample[], config: TrainingConfig): Promise<TrainingOutput> {
+  private async train_parallel(
+    samples: Sample[],
+    config: TrainingConfig<Benchmarker<ReturnedStatistics>>,
+  ): Promise<TrainingOutput<ReturnedStatistics>> {
     const max_epochs = config.max_epochs ?? 100;
     const benchmark_every = config.benchmark_every ?? 10;
     const best_weights = config.best_weights;
+    const best_metric = config.best_metric;
+    const patience = config.early_stop_patience;
     let last_overall_pct = null as number | null;
-    let best_pct = -1;
+    let best_score = -Infinity;
+    let stalled_evaluations = 0;
 
     const epoch_history = [] as { loss: number; time: number }[];
     const benchmark_history = [] as { epoch: number; stats: any }[];
@@ -314,11 +376,23 @@ export class NeuralNetwork {
           benchmark_history.push({ epoch: i, stats });
 
           if (last_overall_pct == null || last_overall_pct <= figures) last_overall_pct = figures;
-          if (best_weights != null && figures > best_pct) {
-            best_pct = figures;
-            this.write(best_weights);
-            this.trained_best_weights = { file: best_weights, acc: figures };
-            console.log(`Best weights (accuracy ${figures.toFixed(1)}% at epoch ${i}) saved to ${best_weights}`);
+
+          // same selection score and early stopping as the serial train loop
+          const score = best_metric != null ? best_metric(stats) : figures;
+          if (score > best_score) {
+            best_score = score;
+            stalled_evaluations = 0;
+            if (best_weights != null) {
+              this.write(best_weights);
+              this.trained_best_weights = { file: best_weights, acc: figures };
+              console.log(`Best weights (score ${score.toFixed(4)} at epoch ${i}) saved to ${best_weights}`);
+            }
+          } else {
+            stalled_evaluations++;
+            if (patience != null && patience > 0 && stalled_evaluations >= patience) {
+              console.log(`Early stopping at epoch ${i}: no score improvement in ${patience} benchmark evaluation(s)`);
+              break;
+            }
           }
         }
       }
@@ -330,10 +404,16 @@ export class NeuralNetwork {
   }
 }
 
-export abstract class Benchmarker {
-  abstract benchmark(nn: NeuralNetwork): [number, { [key: string]: number }];
-  abstract compute_loss(label: Tensor, pred: Tensor): number;
-  abstract compute_error(label: Tensor, pred: Tensor): Tensor;
+export abstract class Benchmarker<ReturnedStatistics> {
+  // the primary figure (e.g. accuracy in percent) plus a stats record; stats
+  // implementations may carry extra fields (e.g. per-label metrics)
+  abstract benchmark(nn: NeuralNetwork): [number, ReturnedStatistics];
+
+  // the optional mask marks which time steps are valid; implementations that
+  // operate over time steps (sequence losses) exclude padding from the
+  // result
+  abstract compute_loss(label: Tensor, pred: Tensor, mask?: Tensor2D): number;
+  abstract compute_error(label: Tensor, pred: Tensor, mask?: Tensor2D): Tensor;
 }
 
 export type Description = { rows: number; columns: number; channels?: number };
@@ -347,6 +427,17 @@ export abstract class Layer<JSONFormat = any> {
   // how many trainable parameters (weights and biases) this layer has;
   // layers without parameters (pooling, flatten) return 0
   abstract get_number_parameters(): number;
+
+  /**
+   * Per-parameter weight decay rates, in the same order as param_matrices, or
+   * null to let the optimizer apply its default weight decay to every
+   * parameter. Layers with parameters that should not be decayed (e.g.
+   * normalization affine parameters, positional embeddings) override this and
+   * return 0 for those parameters.
+   */
+  weight_decay_rates(): number[] | null {
+    return null;
+  }
 
   abstract forward(input: Tensor, mask?: Tensor2D): LayerPropogationOutput;
   abstract get_updates(

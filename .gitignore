@@ -7,3 +7,4 @@ mnist_train_full.csv
 embeddings/
 weights*.json
 *_training_history*.json
+training_history*.json

@@ -6,7 +6,7 @@ import { LayerNormLayer } from "./layernorm";
 import { gelu, identity } from "@/activations";
 import { SequentialFullyConnectedLayer } from "./sequential";
 import { SeriesLayer } from "./series";
-import { IdentityLayer } from "./identity";
+import { DropoutLayer } from "./dropout";
 
 export interface TransformerConfig {
   input_size: number;
@@ -14,6 +14,13 @@ export interface TransformerConfig {
   head_count: number;
   parallel_network_width: number;
   normalization_order?: "pre" | "post";
+
+  /**
+   * Inverted dropout rate applied inside each block: to the attention weights
+   * (via SelfAttentionLayer) and between the two FFN projections. 0 (the
+   * default) disables dropout.
+   */
+  dropout_rate?: number;
 }
 
 export class TransformerLayer extends LayerFunction {
@@ -28,31 +35,49 @@ export class TransformerLayer extends LayerFunction {
     if (count < 1) throw new Error("Transformer count must be greater than or equal to 1");
     if (size != config.input_size)
       throw new Error("Transformer input size should be the same as head_dim * head_count");
+
+    const dropout = config.dropout_rate ?? 0;
+    if (dropout < 0 || dropout > 1) throw new Error(`Transformer dropout_rate must be between 0 and 1, got ${dropout}`);
   }
 
   add_transformer(nn: NeuralNetwork) {
     const config = this.config;
     const is_post_normalization = (config.normalization_order ?? "post") == "post";
+    const dropout_rate = config.dropout_rate ?? 0;
+
+    // the FFN is FC -> gelu -> (dropout) -> FC; the dropout only exists when
+    // it is actually used, so rate 0 leaves the layer structure unchanged
+    const ffn_layers = [
+      new SequentialFullyConnectedLayer(config.input_size, config.parallel_network_width, gelu, this.seed),
+      ...(dropout_rate > 0 ? [new DropoutLayer(dropout_rate, this.seed)] : []),
+      new SequentialFullyConnectedLayer(config.parallel_network_width, config.input_size, identity, this.seed),
+    ];
+
+    if (is_post_normalization == true)
+      return nn
+        .add_layer(
+          new ResidualLayer(
+            new SelfAttentionLayer(config.input_size, config.head_dim, config.head_count, this.seed, dropout_rate),
+            "additive",
+          ),
+        )
+        .add_layer(new LayerNormLayer(config.input_size))
+        .add_layer(new ResidualLayer(new SeriesLayer(ffn_layers), "additive"))
+        .add_layer(new LayerNormLayer(config.input_size));
 
     return nn
-      .add_layer(is_post_normalization ? new IdentityLayer() : new LayerNormLayer(config.input_size))
-      .add_layer(
-        new ResidualLayer(
-          new SelfAttentionLayer(config.input_size, config.head_dim, config.head_count, this.seed),
-          "additive",
-        ),
-      )
-      .add_layer(new LayerNormLayer(config.input_size))
       .add_layer(
         new ResidualLayer(
           new SeriesLayer([
-            new SequentialFullyConnectedLayer(config.input_size, config.parallel_network_width, gelu, this.seed),
-            new SequentialFullyConnectedLayer(config.parallel_network_width, config.input_size, identity, this.seed),
+            new LayerNormLayer(config.input_size),
+            new SelfAttentionLayer(config.input_size, config.head_dim, config.head_count, this.seed, dropout_rate),
           ]),
           "additive",
         ),
       )
-      .add_layer(is_post_normalization ? new LayerNormLayer(config.input_size) : new IdentityLayer());
+      .add_layer(
+        new ResidualLayer(new SeriesLayer([new LayerNormLayer(config.input_size), ...ffn_layers]), "additive"),
+      );
   }
 
   use(nn: NeuralNetwork) {

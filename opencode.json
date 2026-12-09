@@ -11,6 +11,11 @@
           "modelID": "bsaleh/Qwen3.8-27B-ASCII-Condensed:UD-IQ4_XS",
           "name": "bsaleh/Qwen3.8-27B-ASCII-Condensed:UD-IQ4_XS",
           "limit": { "context": 262144, "output": 131072 }
+        },
+        "qwen4-35b-a3b": {
+          "modelID": "qwen4-35b-a3b",
+          "name": "qwen4-35b-a3b",
+          "limit": { "context": 524288, "output": 262144 }
         }
       }
     }

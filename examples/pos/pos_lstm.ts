@@ -50,11 +50,11 @@ async function main() {
   const append = opts.with_attention ? "_attention" : "";
   const learning_rate = new AdamW();
   const best_weights = `weights_pos_lstm${append}_best.json`;
-  const config: TrainingConfig = { ...to_base_config(opts), learning_rate, best_weights };
+  const config: TrainingConfig<typeof benchmark> = { ...to_base_config(opts), learning_rate, best_weights };
 
   const [_, epoch, benchmarks] = await model.train(training, config);
   model.save(`weights_pos_lstm${append}.json`, { best: true });
-  writeFileSync(`lstm${append}_training_history.json`, JSON.stringify({ epoch, benchmarks }));
+  writeFileSync(`training_history_pos_lstm${append}.json`, JSON.stringify({ epoch, benchmarks }));
 
   console.log("\nFinal network accuracy");
   benchmark.benchmark(model);

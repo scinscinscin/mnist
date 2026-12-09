@@ -50,7 +50,7 @@ export class SeriesLayer extends Layer<SeriesLayerSerialized> {
     return new SeriesLayerOutput(current, outputs);
   }
 
-  get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
+  get_updates(error: Tensor, propogation_output: LayerPropogationOutput, mask?: Tensor2D) {
     if (propogation_output instanceof SeriesLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
 
@@ -60,7 +60,7 @@ export class SeriesLayer extends Layer<SeriesLayerSerialized> {
     const patches = new Array(this.layers.length) as Patch[];
     let current_error = error;
     for (let i = this.layers.length - 1; i >= 0; i--) {
-      const { new_error, patch } = this.layers[i].get_updates(current_error, outputs[i]);
+      const { new_error, patch } = this.layers[i].get_updates(current_error, outputs[i], mask);
       patches[i] = patch;
       current_error = new_error;
     }

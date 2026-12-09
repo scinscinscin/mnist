@@ -9,6 +9,7 @@ import {
   Tensor2D,
   Tensor3D,
   register_layer,
+  validate_step_mask,
 } from "../network";
 import type { Optimizer } from "../loss/adamw";
 import { Seed, create_seed } from "../utils/rng";
@@ -33,6 +34,7 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
 
   forward(input: Tensor, mask?: Tensor2D): LayerPropogationOutput {
     if (input instanceof Tensor3D == false) throw new Error("Input not suitable for SequentialFullyConnectedLayer.");
+    validate_step_mask(mask, input.matrix.length, "SequentialFullyConnectedLayer");
     let rows: Float64Array[] = input.matrix.map((step) => step.row(0));
 
     const { raw, output, iwb } = this.compute_steps(rows);
@@ -79,7 +81,7 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
     return new SequentialFullyConnectedLayerPatch(gradients[0]);
   }
 
-  get_updates(error: Tensor, propogation_output: LayerPropogationOutput) {
+  get_updates(error: Tensor, propogation_output: LayerPropogationOutput, mask?: Tensor2D) {
     if (propogation_output instanceof SequentialFullyConnectedLayerOutput == false)
       throw new Error("Incorrect classes passed to get_updates");
 
@@ -91,6 +93,7 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
     error_rows = error.matrix.map((step) => step.row(0));
     if (error_rows.length !== num_steps)
       throw new Error(`SequentialFullyConnectedLayer expected ${num_steps} error steps, got ${error_rows.length}`);
+    const mask_row = validate_step_mask(mask, num_steps, "SequentialFullyConnectedLayer");
 
     const rows = this.matrix.rows;
     const cols = this.matrix.cols;
@@ -98,6 +101,13 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
     const new_error_steps = new Array(num_steps) as Matrix[];
 
     for (let step = 0; step < num_steps; step++) {
+      // padded time steps carry no error: skip them entirely so the shared
+      // weights and the propagated error ignore the padding
+      if (mask_row != null && mask_row[step] === 0) {
+        new_error_steps[step] = Matrix.init(1, rows - 1);
+        continue;
+      }
+
       const raw_row = raw[step].row(0);
       const iwb_row = iwb[step].row(0);
       const error_row = error_rows[step];
