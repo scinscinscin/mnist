@@ -195,7 +195,7 @@ function process_batch(indices: number[]) {
     // network's (and hence each layer's) forward, mirroring the serial
     // training path.
     const mask = mask_from_region(idx);
-    const pred = nn.forward(input, mask);
+    const pred = nn.forward(input, true, mask);
     loss += loss_fn.compute_loss(label, pred.final, mask);
 
     // get_updates returns one patch per layer, last layer first.

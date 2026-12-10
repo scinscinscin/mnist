@@ -41,7 +41,7 @@ export class PositionalEmbeddingLayer extends Layer<PositionalEmbeddingLayerSeri
     this.matrix = Matrix.from_uniform(sequence_length, embedding_size, seed, 1 / Math.sqrt(embedding_size));
   }
 
-  forward(input: Tensor, mask?: Tensor2D): PositionalEmbeddingLayerOutput {
+  forward(input: Tensor, is_training: boolean, mask?: Tensor2D): PositionalEmbeddingLayerOutput {
     if (input instanceof Tensor3D == false) throw new Error("Input not suitable for PositionalEmbeddingLayer.");
 
     const input_steps = input.matrix;

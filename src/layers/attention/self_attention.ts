@@ -80,7 +80,7 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
     if (dropout_rate > 0) this.dropout_rng = mulberry32(seed);
   }
 
-  forward(input: Tensor, mask?: Tensor2D): SelfAttentionLayerOutput {
+  forward(input: Tensor, is_training: boolean, mask?: Tensor2D): SelfAttentionLayerOutput {
     if (input instanceof Tensor3D == false) throw new Error("Input not suitable for SelfAttentionLayer.");
 
     const input_steps = input.matrix;
@@ -130,7 +130,7 @@ export class SelfAttentionLayer extends Layer<SelfAttentionLayerSerialized> {
       // 1 / keep_prob, so the expected value of the dropped matrix equals A;
       // the mask is stored so get_updates reuses exactly the same one
       let Attention_out = Attention;
-      if (D_heads != null) {
+      if (D_heads != null && is_training) {
         const keep_prob = 1 - this.dropout_rate;
         const D = Matrix.init(num_steps, num_steps);
         const rng = this.dropout_rng!;

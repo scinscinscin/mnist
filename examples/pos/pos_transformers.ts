@@ -1,7 +1,7 @@
 import { identity, softmax } from "../../src/activations";
 import { create_seed } from "../../src/utils/rng";
 import { TransformerConfig, TransformerLayer } from "../../src/layers/transformer";
-import { NeuralNetwork, TrainingConfig } from "../../src/network";
+import { NeuralNetwork, Sample, TrainingConfig } from "../../src/network";
 import { SequentialFullyConnectedLayer } from "../../src/layers/sequential";
 import { ClassificationCrossEntropy2D } from "../../src/loss/classification_2d";
 import { AdamW, WarmupDecay } from "../../src/loss/adamw";
@@ -62,12 +62,27 @@ async function main() {
 
   // Load the training and testing dataset, and make testing dataset us the same tag indices
   // Setting sequence_length adds masks to samples marking which tokens are padding.
-  const SEQUENCE_LENGTH = 120;
-  const { training, testing, embedding_size, tags } = await load_pos_dataset({
+  const SEQUENCE_LENGTH = 48;
+  const {
+    training: _training,
+    testing,
+    embedding_size,
+    tags,
+  } = await load_pos_dataset({
     full_training_data: opts.full_training_data,
     seed,
     sequence_length: SEQUENCE_LENGTH,
   });
+
+  const validation_split_point = Math.floor(_training.length * 0.9);
+  const [training, validation] = _training.reduce(
+    (acc, curr, i) => {
+      if (i < validation_split_point) acc[0].push(curr);
+      else acc[1].push(curr);
+      return acc;
+    },
+    [[], []] as [Sample[], Sample[]],
+  );
 
   const HIDDEN_SIZE = 128;
   const ATTENTION_HEADS = 4;
@@ -76,11 +91,11 @@ async function main() {
     head_count: ATTENTION_HEADS,
     head_dim: HIDDEN_SIZE / ATTENTION_HEADS,
     parallel_network_width: HIDDEN_SIZE * 4, // 4 is a typical expansion value for transformers
-    normalization_order: "pre",
+    normalization_order: "pre-outside-res",
     dropout_rate: opts.dropout_rate,
   };
 
-  const benchmark = new ClassificationCrossEntropy2D(testing, tags.length, 5, opts.label_smoothing);
+  const benchmark = new ClassificationCrossEntropy2D(validation, tags.length, 5, opts.label_smoothing);
   const model = new NeuralNetwork(benchmark)
     .add_layer(new SequentialFullyConnectedLayer(embedding_size, HIDDEN_SIZE, identity, seed))
     .add_layer(new PositionalEmbeddingLayer(HIDDEN_SIZE, SEQUENCE_LENGTH, seed))
@@ -92,17 +107,9 @@ async function main() {
   model.describe({ rows: 1, columns: embedding_size, channels: EXAMPLE_WORD_COUNT });
   console.log(`Parameter count: ${model.get_parameter_count()}`);
 
-  const steps_per_epoch = Math.ceil(training.length / opts.batch_size);
-  const scheduler = new WarmupDecay({
-    base_lr: 3e-4,
-    warmup_steps: steps_per_epoch,
-    decay_steps: steps_per_epoch * opts.max_epochs,
-    min_lr: 1e-5,
-  });
-
   const config: TrainingConfig<typeof benchmark> = {
     ...to_base_config(opts),
-    learning_rate: new AdamW({ scheduler }),
+    learning_rate: new AdamW({}),
     best_weights: "weights_pos_transformer_best.json",
 
     best_metric: (stats) => stats[opts.select_metric as (typeof SELECTION_METRICS)[number]],

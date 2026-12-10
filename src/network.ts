@@ -110,12 +110,12 @@ export class NeuralNetwork<ReturnedStatistics = any> {
     return this;
   }
 
-  forward(input: Tensor, mask?: Tensor2D) {
+  forward(input: Tensor, is_training: boolean, mask?: Tensor2D) {
     let i = input;
     let intermediates = [] as LayerPropogationOutput[];
 
     for (const layer of this.layers) {
-      const x = layer.forward(i, mask);
+      const x = layer.forward(i, is_training, mask);
       i = x.get_output();
       intermediates.push(x);
     }
@@ -243,7 +243,7 @@ export class NeuralNetwork<ReturnedStatistics = any> {
       for (let sample_index = 0; sample_index < chunk.length; sample_index++) {
         const sample = chunk[sample_index];
 
-        const pred = this.forward(sample.input, sample.mask);
+        const pred = this.forward(sample.input, true, sample.mask);
         batch_loss += this.loss_fn.compute_loss(sample.label, pred.final, sample.mask);
 
         const sample_update = this.get_updates(sample.label, pred, sample.mask);
@@ -324,7 +324,7 @@ export class NeuralNetwork<ReturnedStatistics = any> {
         if (score > best_score) {
           best_score = score;
           stalled_evaluations = 0;
-          
+
           if (best_weights != null) {
             this.write(best_weights);
             this.trained_best_weights = { file: best_weights, acc: figures };
@@ -439,7 +439,7 @@ export abstract class Layer<JSONFormat = any> {
     return null;
   }
 
-  abstract forward(input: Tensor, mask?: Tensor2D): LayerPropogationOutput;
+  abstract forward(input: Tensor, is_training: boolean, mask?: Tensor2D): LayerPropogationOutput;
   abstract get_updates(
     tensor: Tensor,
     activations: LayerPropogationOutput,

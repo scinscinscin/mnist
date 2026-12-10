@@ -44,11 +44,11 @@ export class ResidualLayer extends Layer<ResidualLayerSerialized> {
       throw new Error(`ResidualLayer mixing must be "additive" or "dense", got "${mixing}"`);
   }
 
-  forward(input: Tensor, mask?: Tensor2D): ResidualLayerOutput {
+  forward(input: Tensor, is_training: boolean, mask?: Tensor2D): ResidualLayerOutput {
     if (input instanceof Tensor2D == false && input instanceof Tensor3D == false)
       throw new Error("Input not suitable for ResidualLayer.");
 
-    const internal_output = this.internal_layer.forward(input, mask);
+    const internal_output = this.internal_layer.forward(input, is_training, mask);
     const internal_tensor = internal_output.get_output();
 
     const output =

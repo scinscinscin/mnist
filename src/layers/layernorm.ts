@@ -29,7 +29,7 @@ export class LayerNormLayer extends Layer<LayerNormLayerSerialized> {
     this.beta = Matrix.init(1, columns);
   }
 
-  forward(input: Tensor, mask?: Tensor2D): LayerNormLayerOutput {
+  forward(input: Tensor, is_training: boolean, mask?: Tensor2D): LayerNormLayerOutput {
     let is_2d = false;
     let input_channels: Matrix[];
     if (input instanceof Tensor2D) {
@@ -147,8 +147,7 @@ export class LayerNormLayer extends Layer<LayerNormLayerSerialized> {
 
     // the mask marks valid time steps (channels) and only applies to sequence
     // inputs
-    if (mask != null && is_2d)
-      throw new Error("LayerNormLayer does not accept a mask with a Tensor2D error");
+    if (mask != null && is_2d) throw new Error("LayerNormLayer does not accept a mask with a Tensor2D error");
     const mask_row = is_2d ? null : validate_step_mask(mask, error_channels.length, "LayerNormLayer");
 
     const cols = this.columns;

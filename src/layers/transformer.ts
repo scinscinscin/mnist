@@ -13,7 +13,7 @@ export interface TransformerConfig {
   head_dim: number;
   head_count: number;
   parallel_network_width: number;
-  normalization_order?: "pre" | "post";
+  normalization_order?: "pre" | "post" | "pre-outside-res";
 
   /**
    * Inverted dropout rate applied inside each block: to the attention weights
@@ -42,7 +42,7 @@ export class TransformerLayer extends LayerFunction {
 
   add_transformer(nn: NeuralNetwork) {
     const config = this.config;
-    const is_post_normalization = (config.normalization_order ?? "post") == "post";
+    const normalization_order = config.normalization_order ?? "post";
     const dropout_rate = config.dropout_rate ?? 0;
 
     // the FFN is FC -> gelu -> (dropout) -> FC; the dropout only exists when
@@ -53,7 +53,7 @@ export class TransformerLayer extends LayerFunction {
       new SequentialFullyConnectedLayer(config.parallel_network_width, config.input_size, identity, this.seed),
     ];
 
-    if (is_post_normalization == true)
+    if (normalization_order === "post")
       return nn
         .add_layer(
           new ResidualLayer(
@@ -64,6 +64,18 @@ export class TransformerLayer extends LayerFunction {
         .add_layer(new LayerNormLayer(config.input_size))
         .add_layer(new ResidualLayer(new SeriesLayer(ffn_layers), "additive"))
         .add_layer(new LayerNormLayer(config.input_size));
+
+    if (normalization_order === "pre-outside-res")
+      return nn
+        .add_layer(new LayerNormLayer(config.input_size))
+        .add_layer(
+          new ResidualLayer(
+            new SelfAttentionLayer(config.input_size, config.head_dim, config.head_count, this.seed, dropout_rate),
+            "additive",
+          ),
+        )
+        .add_layer(new LayerNormLayer(config.input_size))
+        .add_layer(new ResidualLayer(new SeriesLayer(ffn_layers), "additive"));
 
     return nn
       .add_layer(

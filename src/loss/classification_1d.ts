@@ -42,7 +42,7 @@ export class ClassificationCrossEntropy1D extends Benchmarker<ClassificationCros
     let top_k_correct = 0;
 
     for (const sample of this.samples) {
-      const forward = nn.forward(sample.input);
+      const forward = nn.forward(sample.input, false);
       // plain number[] copies: the top-k logic below relies on number[] sort
       const output = Array.from((forward.final as Tensor2D).matrix.row(0));
       const predicted = output.indexOf(Math.max(...output));

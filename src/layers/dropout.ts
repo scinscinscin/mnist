@@ -44,7 +44,7 @@ export class DropoutLayer extends Layer<DropoutLayerSerialized> {
     if (rate > 0) this.dropout_rng = mulberry32(seed);
   }
 
-  forward(input: Tensor, mask?: Tensor2D): DropoutLayerOutput {
+  forward(input: Tensor, is_training: boolean, mask?: Tensor2D): DropoutLayerOutput {
     let is_2d = false;
     let input_channels: Matrix[];
     if (input instanceof Tensor2D) {
@@ -53,7 +53,7 @@ export class DropoutLayer extends Layer<DropoutLayerSerialized> {
     } else if (input instanceof Tensor3D) input_channels = input.matrix;
     else throw new Error("Input not suitable for DropoutLayer");
 
-    if (this.rate === 0) {
+    if (this.rate === 0 || is_training == true) {
       // identity: no mask needed, the error propagates unchanged
       return new DropoutLayerOutput(is_2d ? new Tensor2D(input_channels[0]) : new Tensor3D(input_channels), [], is_2d);
     }

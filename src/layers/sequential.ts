@@ -32,7 +32,7 @@ export class SequentialFullyConnectedLayer extends Layer<SequentialFullyConnecte
     this.activation = activation;
   }
 
-  forward(input: Tensor, mask?: Tensor2D): LayerPropogationOutput {
+  forward(input: Tensor, is_training: boolean, mask?: Tensor2D): LayerPropogationOutput {
     if (input instanceof Tensor3D == false) throw new Error("Input not suitable for SequentialFullyConnectedLayer.");
     validate_step_mask(mask, input.matrix.length, "SequentialFullyConnectedLayer");
     let rows: Float64Array[] = input.matrix.map((step) => step.row(0));

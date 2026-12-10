@@ -39,11 +39,11 @@ export class SeriesLayer extends Layer<SeriesLayerSerialized> {
     if (layers.length === 0) throw new Error("SeriesLayer requires at least one layer");
   }
 
-  forward(input: Tensor, mask?: Tensor2D): SeriesLayerOutput {
+  forward(input: Tensor, is_training: boolean, mask?: Tensor2D): SeriesLayerOutput {
     let current = input;
     const outputs = [] as LayerPropogationOutput[];
     for (const layer of this.layers) {
-      const output = layer.forward(current, mask);
+      const output = layer.forward(current, is_training, mask);
       outputs.push(output);
       current = output.get_output();
     }
