@@ -3,6 +3,7 @@ import fs from "node:fs";
 import type { Optimizer } from "./loss/adamw";
 import { tqdm } from "./utils/tqdm";
 import { ParallelTrainer } from "./parallel";
+import { fisher_yates, mulberry32, Seed } from "./utils/rng";
 
 export type Sample = { input: Tensor; label: Tensor; mask?: Tensor2D };
 
@@ -74,7 +75,7 @@ export type SerializedLayer = {
   [key: string]: any;
 };
 
-type LayerFactory = (data: any) => Layer;
+type LayerFactory = (data: any, seed?: Seed) => Layer;
 const layer_factories = new Map<string, LayerFactory>();
 export function register_layer(type: string, factory: LayerFactory) {
   layer_factories.set(type, factory);
@@ -82,10 +83,14 @@ export function register_layer(type: string, factory: LayerFactory) {
 
 // Rebuild a single layer from its serialized form (the same shape write/
 // serialize produce). Composite layers use this to rebuild their children.
-export function layer_from_serialized(data: SerializedLayer): Layer {
+// `seed` feeds the RNG streams of layers that keep one after deserialization
+// (dropout, attention dropout); the shared counter advances as layers are
+// rebuilt, so every layer gets a distinct, deterministic stream. Omit it to
+// fall back to a fresh seed per layer.
+export function layer_from_serialized(data: SerializedLayer, seed?: Seed): Layer {
   const factory = layer_factories.get(data.type);
   if (factory == null) throw new Error(`No layer factory registered for type "${data.type}"; import its module`);
-  return factory(data);
+  return factory(data, seed);
 }
 
 export abstract class LayerFunction {
@@ -99,7 +104,10 @@ export type TrainingOutput<ReturnedStatistics> = [
 ];
 
 export class NeuralNetwork<ReturnedStatistics = any> {
-  constructor(private readonly loss_fn: Benchmarker<ReturnedStatistics>) {}
+  constructor(
+    private readonly loss_fn: Benchmarker<ReturnedStatistics>,
+    private readonly seed: Seed,
+  ) {}
 
   layers: Layer[] = [];
 
@@ -162,7 +170,7 @@ export class NeuralNetwork<ReturnedStatistics = any> {
 
   // Rebuild a network from a weights file written by save. The loss function
   // is not part of the file (it owns the benchmark data), so it is passed in.
-  static load(file: string, loss_fn: Benchmarker<any>): NeuralNetwork {
+  static load(file: string, loss_fn: Benchmarker<any>, seed: Seed): NeuralNetwork {
     // Each layer module self-registers its factory on import. In a CommonJS
     // environment (tsx) we require them here so a weights file can be loaded
     // without the caller importing every layer; in environments where require
@@ -192,17 +200,20 @@ export class NeuralNetwork<ReturnedStatistics = any> {
     const layers = raw?.layers;
     if (layers == null || Array.isArray(layers) == false) throw new Error(`${file} is not a valid weights file`);
 
-    return NeuralNetwork.from_serialized(loss_fn, layers as SerializedLayer[]);
+    return NeuralNetwork.from_serialized(loss_fn, layers as SerializedLayer[], seed);
   }
 
   // Build a network from in-memory serialized layer data (the same shape that
   // write/serialize produce). The parallel workers use this to rebuild the
   // architecture on their side before pointing their parameters at the shared
   // buffer.
-  static from_serialized(loss_fn: Benchmarker<any>, layers: SerializedLayer[]): NeuralNetwork {
-    const nn = new NeuralNetwork(loss_fn);
+  static from_serialized(loss_fn: Benchmarker<any>, layers: SerializedLayer[], seed: Seed): NeuralNetwork {
+    const nn = new NeuralNetwork(loss_fn, seed);
     for (const data of layers) {
-      nn.layers.push(layer_from_serialized(data));
+      // pass the shared seed so each layer's surviving RNG stream (dropout,
+      // attention dropout) is distinct and deterministic; the counter advances
+      // per layer instead of every factory restarting at seed 0
+      nn.layers.push(layer_from_serialized(data, seed));
     }
     return nn;
   }
@@ -288,18 +299,22 @@ export class NeuralNetwork<ReturnedStatistics = any> {
 
   trained_best_weights: { file: string; acc: number } | null = null;
   train(
-    samples: Sample[],
+    unshuffled: Sample[],
     config?: TrainingConfig<Benchmarker<ReturnedStatistics>>,
   ): Promise<TrainingOutput<ReturnedStatistics>> {
-    // Data-parallel path: returns a promise; the serial path below stays
-    // synchronous and returns `this` so existing call sites keep working.
-    if (config?.parallel) return this.train_parallel(samples, config);
-
     const max_epochs = config?.max_epochs ?? 100;
     const benchmark_every = config?.benchmark_every ?? 10;
     const best_weights = config?.best_weights;
     const best_metric = config?.best_metric;
     const patience = config?.early_stop_patience;
+
+    console.log(
+      `Training for ${max_epochs} epoch(s), benchmarking every ${benchmark_every} epoch(s), early stopping after ${patience} stagnated evaluation(s)`,
+    );
+
+    // Data-parallel path: returns a promise; the serial path below stays
+    // synchronous and returns `this` so existing call sites keep working.
+    if (config?.parallel) return this.train_parallel(unshuffled, config);
 
     let last_overall_pct = null as number | null;
     let best_score = -Infinity;
@@ -309,6 +324,10 @@ export class NeuralNetwork<ReturnedStatistics = any> {
     const benchmark_history = [] as { epoch: number; stats: any }[];
 
     for (let i = 0; i <= max_epochs; i++) {
+      // shuffle a copy: fisher_yates sorts in place, and the caller's
+      // (unshuffled) array must keep its original order across epochs and
+      // across repeated train() calls
+      const samples = fisher_yates(unshuffled.slice(), mulberry32(this.seed));
       const [epoch_loss, epoch_time] = this.run_epoch(samples, i, config);
       epoch_history.push({ loss: epoch_loss, time: epoch_time });
 
@@ -320,7 +339,7 @@ export class NeuralNetwork<ReturnedStatistics = any> {
 
         // the selection score (the benchmark figure, or best_metric over the
         // stats) drives both best-weights saving and early stopping
-        const score = best_metric != null ? best_metric(stats) : figures;
+        const score: number = best_metric != null ? best_metric(stats) : figures;
         if (score > best_score) {
           best_score = score;
           stalled_evaluations = 0;
@@ -350,7 +369,7 @@ export class NeuralNetwork<ReturnedStatistics = any> {
    * is deterministic. Returns a promise (the serial path is synchronous).
    */
   private async train_parallel(
-    samples: Sample[],
+    unshuffled: Sample[],
     config: TrainingConfig<Benchmarker<ReturnedStatistics>>,
   ): Promise<TrainingOutput<ReturnedStatistics>> {
     const max_epochs = config.max_epochs ?? 100;
@@ -365,7 +384,7 @@ export class NeuralNetwork<ReturnedStatistics = any> {
     const epoch_history = [] as { loss: number; time: number }[];
     const benchmark_history = [] as { epoch: number; stats: any }[];
 
-    const trainer = await ParallelTrainer.create(this, config.parallel as number, samples);
+    const trainer = await ParallelTrainer.create(this, config.parallel as number, unshuffled, this.seed);
     try {
       for (let i = 0; i <= max_epochs; i++) {
         const [epoch_loss, epoch_time] = await trainer.runEpoch(i, config);

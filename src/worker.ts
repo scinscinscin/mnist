@@ -19,6 +19,7 @@ import "./layers/series";
 import "./layers/positional_embedding";
 import "./layers/layernorm";
 import "./layers/transformer";
+import { create_seed } from "./utils/rng";
 
 type TensorRegion = {
   kind: "2d" | "3d";
@@ -50,6 +51,7 @@ type InitMessage = {
   lossType: string;
   labal_count: number;
   label_smoothing: number;
+  initial_seed: number;
 };
 
 // Rebuild a Tensor from a flat Float32 region of the dataset buffer. For "3d"
@@ -92,7 +94,7 @@ function mask_from_region(idx: number): Tensor2D | undefined {
 function make_loss(lossType: string, labal_count: number, label_smoothing: number): any {
   if (lossType === "ClassificationCrossEntropy1D") return new ClassificationCrossEntropy1D([], labal_count);
   if (lossType === "ClassificationCrossEntropy2D")
-    return new ClassificationCrossEntropy2D([], labal_count, null, label_smoothing);
+    return new ClassificationCrossEntropy2D([], labal_count, true, null, label_smoothing);
   throw new Error(`Worker does not know loss type "${lossType}"`);
 }
 
@@ -125,7 +127,7 @@ let accumLayerOffset: number[]; // per layer: start index into accum
 
 function setup(msg: InitMessage) {
   loss_fn = make_loss(msg.lossType, msg.labal_count, msg.label_smoothing ?? 0);
-  nn = NeuralNetwork.from_serialized(loss_fn, msg.layers);
+  nn = NeuralNetwork.from_serialized(loss_fn, msg.layers, create_seed(msg.initial_seed));
   layout = msg.layout;
   layerParamCounts = msg.layerParamCounts;
   totalWeights = msg.totalWeights;

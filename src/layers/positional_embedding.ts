@@ -46,8 +46,12 @@ export class PositionalEmbeddingLayer extends Layer<PositionalEmbeddingLayerSeri
 
     const input_steps = input.matrix;
     if (input_steps.length === 0) throw new Error("PositionalEmbeddingLayer expects at least one time step");
-    if (input_steps.length != this.sequence_length)
-      throw new Error(`PositionalEmbeddingLayer expects ${this.sequence_length} time steps, got ${input_steps.length}`);
+    // sequences are kept at their natural length: the layer only needs the
+    // first T rows of the table, and rows beyond T receive no update
+    if (input_steps.length > this.sequence_length)
+      throw new Error(
+        `PositionalEmbeddingLayer expects at most ${this.sequence_length} time steps, got ${input_steps.length}`,
+      );
     validate_step_mask(mask, input_steps.length, "PositionalEmbeddingLayer");
 
     const { rows: step_rows, cols: step_cols } = input_steps[0];

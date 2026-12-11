@@ -22,6 +22,9 @@ export class ClassificationCrossEntropy2D extends Benchmarker<ClassificationCros
   constructor(
     public readonly samples: Sample[],
     public readonly labal_count: number,
+
+    /** Whether to scale loss by the number of items in the sequence, for use in sequence tasks */
+    public readonly scale_outputs: boolean,
     public readonly top_k: number | null = null,
     /**
      * Label smoothing: blends the one-hot targets toward the uniform
@@ -40,7 +43,7 @@ export class ClassificationCrossEntropy2D extends Benchmarker<ClassificationCros
     if (label instanceof Tensor3D == false || pred instanceof Tensor3D == false)
       throw new Error("CrossEntropyLoss2D expects Tensor3D parameters");
 
-    const scale = mask == undefined ? 1 : mask.matrix.arr[0].reduce((acc, curr) => acc + curr, 0);
+    const scale = this.scale_outputs ? label.matrix.length : 1;
     const smoothing = this.label_smoothing;
 
     const result = [] as Matrix[];
@@ -74,13 +77,11 @@ export class ClassificationCrossEntropy2D extends Benchmarker<ClassificationCros
       throw new Error("CrossEntropyLoss2D expects Tensor3D parameters");
 
     // padded time steps are excluded from the loss
-    const mask_row = validate_step_mask(mask, pred.matrix.length, "ClassificationCrossEntropy2D");
-    const scale = mask == undefined ? 1 : mask.matrix.arr[0].reduce((acc, curr) => acc + curr, 0);
+    const scale = this.scale_outputs ? label.matrix.length : 1;
     const smoothing = this.label_smoothing;
 
     let loss = 0;
     for (let i = 0; i < pred.matrix.length; i++) {
-      if (mask_row != null && mask_row[i] === 0) continue;
       const f_row = pred.matrix[i].row(0);
       const l_row = label.matrix[i].row(0);
       if (smoothing > 0) {
@@ -159,8 +160,6 @@ export class ClassificationCrossEntropy2D extends Benchmarker<ClassificationCros
     const overall_pct = overall_pct_n.toFixed(1);
     console.log(`Overall accuracy: ${total_correct}/${total_count} correct (${overall_pct}%)`);
 
-    // labels with no support (e.g. the PADDING tag once samples carry masks)
-    // contribute nothing but would dilute the macro average
     const macro = macro_average(per_label_metrics.filter((m) => m.tp + m.fp + m.fn > 0));
     console.log(
       `Overall (macro avg): ${pct(macro.precision)} precision, ${pct(macro.recall)} recall, ${pct(macro.f1)} f1`,

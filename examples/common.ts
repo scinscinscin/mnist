@@ -1,7 +1,7 @@
-import { TrainingConfig } from "../src/network";
-import { mulberry32, Seed } from "../src/utils/rng";
+import { Sample, TrainingConfig } from "../src/network";
+import { Seed } from "../src/utils/rng";
 import { create_command } from "./utils/command";
-import { fisher_yates } from "./utils/load_mnist";
+import { load_mnist, load_mnist_square } from "./utils/load_mnist";
 import { load_pos_multiple } from "./utils/load_pos";
 
 export const parse_options = create_command({
@@ -33,7 +33,7 @@ export const parse_options = create_command({
       description: "Number of samples per training batch (default: 32)",
       type: "number",
       default: 32,
-      min: 0,
+      min: 1,
     },
 
     benchmark_every: {
@@ -43,24 +43,94 @@ export const parse_options = create_command({
       default: 10,
       min: 0,
     },
+
+    early_stop_patience: {
+      aliases: ["patience"],
+      description:
+        "Stop training after this many benchmark evaluations without improvement in the selection metric; 0 disables early stopping (default: 5)",
+      type: "number",
+      min: 0,
+      default: 5,
+    },
   },
 });
 
 export const to_base_config = (options: ReturnType<typeof parse_options>["opts"]): TrainingConfig<any> => {
-  const { batch_size, benchmark_every, max_epochs } = options;
-  const ret: TrainingConfig<any> = { batch_size, max_epochs, benchmark_every };
+  const { batch_size, benchmark_every, max_epochs, early_stop_patience } = options;
+  const ret: TrainingConfig<any> = { batch_size, max_epochs, benchmark_every, early_stop_patience };
   if (options.parallel != undefined && options.parallel > 0) ret.parallel = options.parallel;
   return ret;
 };
 
-export async function load_pos_dataset(config: { full_training_data: boolean; seed: Seed; sequence_length?: number }) {
+type MnistConfig = {
+  /** whether to use the remaining data for training or not */
+  full_training_data: boolean;
+
+  /** the percentage of the full training dataset to use as validation */
+  validation_split: number;
+
+  /** the shape of the samples to return */
+  shape: "linear" | "square";
+};
+
+export function create_training_validation_split<T>(
+  all_training: T[],
+  validation_split: number,
+  full_training_data: boolean,
+) {
+  const validation_n = Math.floor(all_training.length * validation_split);
+  const training_remaining = all_training.length - validation_n;
+  const training_n = full_training_data ? training_remaining : Math.floor(training_remaining * 0.3);
+
+  const validation = all_training.slice(0, validation_n);
+  const training = all_training.slice(validation_n, validation_n + training_n);
+  return { training, validation };
+}
+
+export function load_mnist_dataset(config: MnistConfig) {
+  const loader = config.shape === "linear" ? load_mnist : load_mnist_square;
+  const all_training = loader("./datasets/mnist/mnist_train.csv");
+  const testing = loader("./datasets/mnist/mnist_test.csv");
+
+  const { training, validation } = create_training_validation_split(
+    all_training,
+    config.validation_split,
+    config.full_training_data,
+  );
+
+  console.log(
+    `Sample breakdown: ${training.length} training, ${validation.length} validation, ${testing.length} testing`,
+  );
+  return { training, validation, testing };
+}
+
+type LoadPosConfig = {
+  /** whether to use the remaining data for training or not */
+  full_training_data: boolean;
+
+  /** the percentage of the full training dataset to use as validation */
+  validation_split: number;
+
+  /** the maximum number of tokens per sequence */
+  max_sequence_length?: number;
+};
+
+export async function load_pos_dataset(config: LoadPosConfig) {
   // Load the training and testing dataset, and make testing dataset us the same tag indices
   const { samples, embedding_size, tags } = await load_pos_multiple(
     { training: "./datasets/pos/train.json", testing: "./datasets/pos/test.json" },
-    config.sequence_length,
-    config.full_training_data == true ? undefined : 6144,
+    config.max_sequence_length,
   );
 
-  const shuffled_training = fisher_yates(samples.training, mulberry32(config.seed));
-  return { training: shuffled_training, testing: samples.testing, tags, embedding_size };
+  const { training: all_training, testing } = samples;
+  const { training, validation } = create_training_validation_split(
+    all_training,
+    config.validation_split,
+    config.full_training_data,
+  );
+
+  console.log(
+    `Sample breakdown: ${training.length} training, ${validation.length} validation, ${testing.length} testing`,
+  );
+  return { training, validation, testing, tags, embedding_size };
 }

@@ -4,6 +4,7 @@ import { Matrix } from "./matrix";
 import { NeuralNetwork, Sample, Tensor, Tensor2D, Tensor3D, TrainingConfig } from "./network";
 import type { Optimizer } from "./loss/adamw";
 import { tqdm } from "./utils/tqdm";
+import { fisher_yates, mulberry32, mulberry32_int, Seed } from "./utils/rng";
 
 // Describes how to rebuild a Tensor from a flat Float32 region. For "2d" the
 // region is a single rows x cols matrix; for "3d" the region holds T matrices
@@ -100,6 +101,7 @@ export class ParallelTrainer {
   private maskOffsets: number[] | null;
   private workers: WorkerHandle[] = [];
   private mainParamViews: Matrix[] = [];
+  private readonly seed: Seed;
 
   private constructor(
     nn: NeuralNetwork,
@@ -117,6 +119,7 @@ export class ParallelTrainer {
     inputOffsets: number[],
     labelOffsets: number[],
     maskOffsets: number[] | null,
+    seed: Seed,
   ) {
     this.nn = nn;
     this.numWorkers = numWorkers;
@@ -133,13 +136,14 @@ export class ParallelTrainer {
     this.inputOffsets = inputOffsets;
     this.labelOffsets = labelOffsets;
     this.maskOffsets = maskOffsets;
+    this.seed = seed;
   }
 
   /**
    * Set up shared buffers, point the network's parameters at the shared weight
    * region, and spawn the workers. Must be awaited before runEpoch.
    */
-  static async create(nn: NeuralNetwork, numWorkers: number, samples: Sample[]): Promise<ParallelTrainer> {
+  static async create(nn: NeuralNetwork, numWorkers: number, samples: Sample[], seed: Seed): Promise<ParallelTrainer> {
     if (numWorkers < 1) throw new Error(`parallel must be >= 1, got ${numWorkers}`);
 
     // Lay out every parameter matrix in a deterministic (layer) order.
@@ -245,6 +249,7 @@ export class ParallelTrainer {
       inputOffsets,
       labelOffsets,
       maskOffsets,
+      seed,
     );
     trainer.mainParamViews = mainParamViews;
 
@@ -278,6 +283,7 @@ export class ParallelTrainer {
           lossType,
           labal_count,
           label_smoothing,
+          initial_seed: mulberry32_int(seed)(),
         },
       });
       let resolveReady: () => void = () => {};
@@ -306,19 +312,21 @@ export class ParallelTrainer {
 
   // Split [start, start + len) into numWorkers contiguous blocks; worker w gets
   // block w. Deterministic for a given (start, len, numWorkers).
-  private shard_indices(start: number, len: number): number[][] {
+  private shard_indices(start: number, len: number, shuffled_mapping: number[]): number[][] {
     const shards: number[][] = [];
     const base = Math.floor(len / this.numWorkers);
     let extra = len % this.numWorkers;
     let pos = start;
-    for (let w = 0; w < this.numWorkers; w++) {
+
+    for (let worker_idx = 0; worker_idx < this.numWorkers; worker_idx++) {
       const size = base + (extra > 0 ? 1 : 0);
       if (extra > 0) extra--;
       const shard: number[] = [];
-      for (let i = 0; i < size; i++) shard.push(pos + i);
+      for (let i = 0; i < size; i++) shard.push(shuffled_mapping[pos + i]);
       shards.push(shard);
       pos += size;
     }
+
     return shards;
   }
 
@@ -364,9 +372,13 @@ export class ParallelTrainer {
     let total_loss = 0;
     let count = 0;
 
+    const mapping = [];
+    for (let i = 0; i < this.samples.length; i++) mapping.push(i);
+    const shuffled_mapping = fisher_yates(mapping, mulberry32(this.seed));
+
     for (let b = 0, batch_index = 0; b < this.samples.length; b += batch_size, batch_index++) {
       const len = Math.min(batch_size, this.samples.length - b);
-      const shards = this.shard_indices(b, len);
+      const shards = this.shard_indices(b, len, shuffled_mapping);
       const shard_losses = await this.dispatch(shards);
       const batch_loss = shard_losses.reduce((a, x) => a + x, 0);
 

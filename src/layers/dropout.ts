@@ -53,7 +53,7 @@ export class DropoutLayer extends Layer<DropoutLayerSerialized> {
     } else if (input instanceof Tensor3D) input_channels = input.matrix;
     else throw new Error("Input not suitable for DropoutLayer");
 
-    if (this.rate === 0 || is_training == true) {
+    if (this.rate === 0 || is_training == false) {
       // identity: no mask needed, the error propagates unchanged
       return new DropoutLayerOutput(is_2d ? new Tensor2D(input_channels[0]) : new Tensor3D(input_channels), [], is_2d);
     }
@@ -197,4 +197,6 @@ export class DropoutLayerOutput extends LayerPropogationOutput {
 
 export interface DropoutLayerSerialized {}
 
-register_layer("DropoutLayer", (data) => new DropoutLayer(data.params.rate, create_seed(0)));
+// the factory receives the deserialization seed so the dropout stream is
+// distinct per layer and per process (workers each get their own initial_seed)
+register_layer("DropoutLayer", (data, seed) => new DropoutLayer(data.params.rate, seed ?? create_seed(0)));

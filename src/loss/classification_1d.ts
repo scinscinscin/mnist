@@ -6,6 +6,15 @@ type ClassificationCrossEntropy1DStats = {
   precision: number;
   recall: number;
   f1: number;
+  per_label: {
+    tp: number;
+    fp: number;
+    fn: number;
+    precision: number;
+    recall: number;
+    f1: number;
+    label: number;
+  }[];
 };
 
 export class ClassificationCrossEntropy1D extends Benchmarker<ClassificationCrossEntropy1DStats> {
@@ -85,7 +94,7 @@ export class ClassificationCrossEntropy1D extends Benchmarker<ClassificationCros
     const overall_pct = overall_pct_n.toFixed(1);
     console.log(`Overall accuracy: ${total_correct}/${this.samples.length} correct (${overall_pct}%)`);
 
-    const macro = macro_average(per_label_metrics);
+    const macro = macro_average(per_label_metrics.filter((m) => m.tp + m.fp + m.fn > 0));
     console.log(
       `Overall (macro avg): ${pct(macro.precision)} precision, ${pct(macro.recall)} recall, ${pct(macro.f1)} f1`,
     );
@@ -97,7 +106,15 @@ export class ClassificationCrossEntropy1D extends Benchmarker<ClassificationCros
     }
 
     console.log();
-    const stats = { accuracy, precision: macro.precision, recall: macro.recall, f1: macro.f1 };
+    // per-label rows are included in the stats so training histories can carry
+    // them for diagnosing which classes degrade over epochs
+    const stats = {
+      accuracy,
+      precision: macro.precision,
+      recall: macro.recall,
+      f1: macro.f1,
+      per_label: per_label_metrics.map((m, label) => ({ label, ...m })),
+    };
     return [overall_pct_n, stats];
   }
 }

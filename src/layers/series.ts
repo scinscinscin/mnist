@@ -204,7 +204,7 @@ export interface SeriesLayerSerialized {
   layers: SerializedLayer[];
 }
 
-register_layer("SeriesLayer", (data) => {
-  const layers = (data.layers as SerializedLayer[]).map((l) => layer_from_serialized(l));
+register_layer("SeriesLayer", (data, seed) => {
+  const layers = (data.layers as SerializedLayer[]).map((l) => layer_from_serialized(l, seed));
   return new SeriesLayer(layers);
 });

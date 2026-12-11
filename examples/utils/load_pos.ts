@@ -193,16 +193,23 @@ const compiled_lexer = lexerGenerator.compile();
 const productions = buildProductions(fs.readFileSync(GRAMMAR_FILE, "utf8"));
 const parser_generator = Sparse.fromProductions({ productions, toStringifiedTokenType });
 
+/**
+ * Load POS-tagged samples. Samples are kept at their natural length (no
+ * padding); `sequence_length` is a maximum sentence length and samples longer
+ * than it are skipped. When `sequence_length` is given, each sample carries an
+ * all-ones mask (one per step) so mask-aware losses keep their per-token
+ * normalization; otherwise no mask is attached.
+ */
 export async function load_pos_multiple<T extends { [key: string]: string }>(
   paths: T,
   sequence_length: number | undefined,
-  max_training_samples: number | undefined,
 ): Promise<{ samples: { [key in keyof T]: Sample[] }; tags: string[]; embedding_size: number }> {
   const model = await load_embeddings("glove");
   console.log("Loaded word embedding model with " + model.words + " words");
 
+  // Samples are kept at their natural length (no padding): sequence_length is
+  // only a maximum sentence length, and samples longer than it are skipped.
   const pos_labels = new Set<string>();
-  if (sequence_length != undefined) pos_labels.add("PADDING");
   const raw_samples = {} as { [key: string]: [number[][], string[], number[]][] };
 
   next_set: for (const [key, p] of Object.entries(paths)) {
@@ -246,25 +253,12 @@ export async function load_pos_multiple<T extends { [key: string]: string }>(
 
       // If there are no vectors, this sample is a dud
       if (word_vectors.length == 0 || tags.length == 0) continue;
-      if (sequence_length != null) {
-        if (word_vectors.length > sequence_length)
-          // throw new Error(`Sequence length parameter too small: encountered vector with ${word_vectors.length} length`);
-          continue next_sample;
-
-        while (word_vectors.length < sequence_length) {
-          word_vectors.push(model.get_zero_vector().to_number_array());
-          tags.push("PADDING");
-          mask.push(0);
-        }
-      }
+      // sequence_length is a maximum sentence length: longer samples are
+      // skipped, shorter ones keep their natural length (the mask built above
+      // is all ones, marking every step as valid)
+      if (sequence_length != null && word_vectors.length > sequence_length) continue next_sample;
 
       raw_samples[key].push([word_vectors, tags, mask]);
-      if (
-        key === "training" &&
-        max_training_samples != undefined &&
-        raw_samples["training"].length > max_training_samples
-      )
-        continue next_set;
     }
   }
 
@@ -297,104 +291,3 @@ export async function load_pos_multiple<T extends { [key: string]: string }>(
 
   return { samples, tags: pos_label_indices, embedding_size: model.size };
 }
-
-type LoadPosConfig = {
-  path?: string;
-  existing_labels?: string[];
-  // If sequence length is specified, masks are returned with each sample
-  sequence_length?: number;
-};
-
-// export async function load_pos(config?: LoadPosConfig) {
-//   const p = config?.path ?? "./datasets/pos/train.json";
-//   const existing_labels = config?.existing_labels ?? [];
-//   const min_sequence_length = config?.sequence_length;
-
-//   const str = fs.readFileSync(path.join(process.cwd(), p), { encoding: "utf-8" });
-//   const lexer = lexerGenerator.compile().generate(str, () => ({}));
-//   const parser = parser_generator.generate(lexer, {
-//     reducer: ({ bag, name }) => {
-//       const reducer = Reducers[name ?? ""];
-//       if (reducer != null) return reducer(bag);
-//       throw new Error("Invariant: Reducer should not be null. " + name);
-//     },
-//   });
-
-//   const model = await load_embeddings("glove");
-//   console.log("Loaded word embedding model with " + model.words + " words");
-
-//   const parse_result = parser.parse();
-//   const root_node = parse_result.result as ListNode<ObjectNode>;
-
-//   const pos_labels = new Set<string>();
-//   if (min_sequence_length != null) pos_labels.add("PADDING");
-//   // Each triple consists of the <embedding vectors, tags, mask>
-//   const raw_samples = [] as [number[][], string[], number[]][];
-
-//   next_sample: for (const p of root_node.get_items_reversed()) {
-//     const sample = p.to_json() as { labels: string[]; words: string[] };
-
-//     const word_vectors = [] as number[][];
-//     const tags = [] as string[];
-//     const mask: number[] = [];
-
-//     for (let i = 0; i < sample.words.length; i++) {
-//       // Try to get the vector of the unstemmed word
-//       let vector = model.get_vector(sample.words[i]);
-
-//       // If no vector found and TRY_STEMMING is true then try to get the vector from the stemmed version
-//       // Generally this should lead to lower accuracy since verbs can be stemmed to only nouns while their tag
-//       // is unchanged.
-//       if (vector == null && TRY_STEMMING_WORDS) vector = model.get_vector(PorterStemmer.stem(sample.words[i]));
-//       if (vector == null) vector = model.get_zero_vector();
-
-//       word_vectors.push(vector.to_number_array());
-//       tags.push(sample.labels[i]);
-//       mask.push(1);
-//       pos_labels.add(sample.labels[i]);
-//     }
-
-//     // If there are no vectors, this sample is a dud
-//     if (word_vectors.length == 0 || tags.length == 0) continue;
-//     if (min_sequence_length != null) {
-//       if (word_vectors.length > min_sequence_length)
-//         // throw new Error(`Sequence length parameter too small: encountered vector with ${word_vectors.length} length`);
-//         continue next_sample;
-
-//       while (word_vectors.length < min_sequence_length) {
-//         word_vectors.push(model.get_zero_vector().to_number_array());
-//         tags.push("PADDING");
-//         mask.push(0);
-//       }
-//     }
-
-//     raw_samples.push([word_vectors, tags, mask]);
-//   }
-
-//   const pos_label_indices = existing_labels.length > 0 ? existing_labels : [...pos_labels];
-//   const samples = [] as Sample[];
-
-//   for (const [vectors, labels, mask] of raw_samples) {
-//     const word_embeddings = [] as Matrix[];
-//     const label_vectors = [] as Matrix[];
-
-//     for (let i = 0; i < labels.length; i++) {
-//       const vector = Matrix.from_existing([vectors[i]]);
-
-//       const index = pos_label_indices.indexOf(labels[i]);
-//       const one_shot = Matrix.init(1, pos_label_indices.length);
-//       one_shot.set(0, index, 1);
-
-//       word_embeddings.push(vector);
-//       label_vectors.push(one_shot);
-//     }
-
-//     const sample: Sample = { input: new Tensor3D(word_embeddings), label: new Tensor3D(label_vectors) };
-//     if (min_sequence_length != undefined) sample.mask = new Tensor2D(Matrix.from_existing([mask]));
-
-//     samples.push(sample);
-//   }
-
-//   const size = model.size;
-//   return { samples, tags: pos_label_indices, size };
-// }

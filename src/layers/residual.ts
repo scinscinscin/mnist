@@ -257,8 +257,8 @@ function add_tensors(a: Tensor, b: Tensor): Tensor {
   throw new Error("Cannot add tensors of different types");
 }
 
-register_layer("ResidualLayer", (data) => {
+register_layer("ResidualLayer", (data, seed) => {
   const mixing = data.params.mixing as MixingMode;
-  const internal_layer = layer_from_serialized(data.internal_layer as SerializedLayer);
+  const internal_layer = layer_from_serialized(data.internal_layer as SerializedLayer, seed);
   return new ResidualLayer(internal_layer, mixing);
 });

@@ -2,24 +2,24 @@ import { relu, softmax, tanh } from "../../src/activations";
 import { AveragePoolingLayer, ConvolutionalLayer, FlattenLayer } from "../../src/layers/convolutional";
 import { FullyConnectedLayer } from "../../src/layers/fully_connected";
 import { ResidualLayer } from "../../src/layers/residual";
-import { fisher_yates, load_mnist_square } from "../utils/load_mnist";
-import { create_seed, mulberry32 } from "../../src/utils/rng";
+import { create_seed } from "../../src/utils/rng";
 import { NeuralNetwork, TrainingConfig } from "../../src/network";
 import { ClassificationCrossEntropy1D } from "../../src/loss/classification_1d";
-import { parse_options, to_base_config } from "../common";
+import { load_mnist_dataset, parse_options, to_base_config } from "../common";
 import { AdamW } from "../../src/loss/adamw";
 import { writeFileSync } from "fs";
 
 const seed = create_seed(32);
 const { opts } = parse_options(process.argv.slice(2));
 
-const all_training = load_mnist_square("./datasets/mnist/mnist_train.csv");
-const testing = load_mnist_square("./datasets/mnist/mnist_test.csv");
-const training = opts.full_training_data ? all_training : all_training.filter((x, i) => i < 4096);
-const shuffled_training = fisher_yates(training, mulberry32(seed));
+const { training, validation, testing } = load_mnist_dataset({
+  full_training_data: opts.full_training_data,
+  validation_split: 0.1,
+  shape: "square",
+});
 
-const benchmark = new ClassificationCrossEntropy1D(testing, 10);
-const nn = new NeuralNetwork(benchmark);
+const benchmark = new ClassificationCrossEntropy1D(validation, 10);
+const nn = new NeuralNetwork(benchmark, seed);
 nn.add_layer(
   new ConvolutionalLayer({ rows: 5, cols: 5, input_channels: 1, output_channels: 6 }, relu, seed, { padding: 2 }),
 )
@@ -51,7 +51,10 @@ const config: TrainingConfig<typeof benchmark> = {
   best_weights: "weights_cnn_resnet_best.json",
 };
 
-nn.train(shuffled_training, config).then(([_, epoch, benchmarks]) => {
+nn.train(training, config).then(([_, epoch, benchmarks]) => {
   writeFileSync("training_history_cnn_resnet.json", JSON.stringify({ epoch, benchmarks }));
   nn.save("weights_cnn_resnet.json", { best: true });
+
+  console.log("\nBenchmarking on unseen test data...");
+  new ClassificationCrossEntropy1D(testing, 10).benchmark(nn);
 });

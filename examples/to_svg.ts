@@ -11,7 +11,7 @@ const seed = create_seed(32);
 // to_svg only needs the architecture, so no data is loaded; the benchmark is
 // a placeholder that is never used
 const benchmark = new ClassificationCrossEntropy1D([], 10);
-const nn = new NeuralNetwork(benchmark);
+const nn = new NeuralNetwork(benchmark, seed);
 
 nn.add_layer(new FullyConnectedLayer(784, 64, sigmoid, seed))
   .add_layer(new FullyConnectedLayer(64, 32, sigmoid, seed))

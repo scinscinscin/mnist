@@ -24,9 +24,9 @@ const { opts } = parse_options.extend({
 
 async function main() {
   // Load the training and testing dataset, and make testing dataset us the same tag indices
-  const { training, testing, embedding_size, tags } = await load_pos_dataset({
+  const { training, testing, validation, embedding_size, tags } = await load_pos_dataset({
     full_training_data: opts.full_training_data,
-    seed,
+    validation_split: 0.1,
   });
 
   const HIDDEN_SIZE = 128;
@@ -38,8 +38,8 @@ async function main() {
       ? new SelfAttentionLayer(HIDDEN_SIZE * 2, (HIDDEN_SIZE * 2) / ATTENTION_HEADS, ATTENTION_HEADS, seed)
       : new IdentityLayer();
 
-  const benchmark = new ClassificationCrossEntropy2D(testing, tags.length, 5);
-  const model = new NeuralNetwork(benchmark)
+  const benchmark = new ClassificationCrossEntropy2D(validation, tags.length, true, 5);
+  const model = new NeuralNetwork(benchmark, seed)
     .add_layer(new BiLSTMLayer(embedding_size, HIDDEN_SIZE, seed))
     .add_layer(attention_layer)
     .add_layer(new SequentialFullyConnectedLayer(HIDDEN_SIZE * 2, tags.length, softmax, seed));
@@ -54,10 +54,10 @@ async function main() {
 
   const [_, epoch, benchmarks] = await model.train(training, config);
   model.save(`weights_pos_bilstm${append}.json`, { best: true });
-  writeFileSync(`training_history_pos_bilstm${append}.json`, JSON.stringify({ epoch, benchmarks }));
 
-  console.log("\nFinal network accuracy");
-  benchmark.benchmark(model);
+  console.log("\nBenchmarking on unseen test data...");
+  const [, test_stats] = new ClassificationCrossEntropy2D(testing, tags.length, true, 5).benchmark(model);
+  writeFileSync(`training_history_pos_bilstm${append}.json`, JSON.stringify({ epoch, benchmarks, test_stats }));
 }
 
 main();

@@ -526,11 +526,12 @@ export interface SelfAttentionLayerSerialized {
 export function self_attention_layer_from_serialized(
   data: SelfAttentionLayerSerialized,
   dropout_rate = 0,
+  seed?: Seed,
 ): SelfAttentionLayer {
   const n = data.W_q.length;
   const d = data.W_q[0].cols;
   const input_size = data.W_q[0].rows;
-  const layer = new SelfAttentionLayer(input_size, d, n, create_seed(0), dropout_rate);
+  const layer = new SelfAttentionLayer(input_size, d, n, seed ?? create_seed(0), dropout_rate);
   layer.W_query = data.W_q.map((m) => Matrix.from_existing(m.data));
   layer.W_key = data.W_k.map((m) => Matrix.from_existing(m.data));
   layer.W_value = data.W_v.map((m) => Matrix.from_existing(m.data));
@@ -538,6 +539,6 @@ export function self_attention_layer_from_serialized(
   return layer;
 }
 
-register_layer("SelfAttentionLayer", (data) =>
-  self_attention_layer_from_serialized(data, data.params?.dropout_rate ?? 0),
+register_layer("SelfAttentionLayer", (data, seed) =>
+  self_attention_layer_from_serialized(data, data.params?.dropout_rate ?? 0, seed),
 );
