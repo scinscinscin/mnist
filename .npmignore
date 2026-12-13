@@ -5,3 +5,4 @@
 
 # ...except the build output that package.json's "main"/"types" point to.
 !/dist/
+!/.github
