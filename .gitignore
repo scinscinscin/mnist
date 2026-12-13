@@ -8,3 +8,5 @@ embeddings/
 weights*.json
 *_training_history*.json
 training_history*.json
+train*.sh
+dist/

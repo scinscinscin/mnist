@@ -1,7 +1,7 @@
 import { Benchmarker, NeuralNetwork, Sample, Tensor, Tensor2D } from "../network";
-import { compute_label_metrics, macro_average, pct } from "../metrics";
+import { compute_label_metrics, macro_average, pct, supported } from "../metrics";
 
-type ClassificationCrossEntropy1DStats = {
+export type ClassificationCrossEntropy1DStats = {
   accuracy: number;
   precision: number;
   recall: number;
@@ -10,6 +10,8 @@ type ClassificationCrossEntropy1DStats = {
     tp: number;
     fp: number;
     fn: number;
+    /** number of ground-truth occurrences (tp + fn); 0 means the label never occurred */
+    support: number;
     precision: number;
     recall: number;
     f1: number;
@@ -94,7 +96,10 @@ export class ClassificationCrossEntropy1D extends Benchmarker<ClassificationCros
     const overall_pct = overall_pct_n.toFixed(1);
     console.log(`Overall accuracy: ${total_correct}/${this.samples.length} correct (${overall_pct}%)`);
 
-    const macro = macro_average(per_label_metrics.filter((m) => m.tp + m.fp + m.fn > 0));
+    // labels absent from the ground truth (e.g. a label the model hallucinated
+    // predictions for) are excluded: they have no measurable recall, so counting
+    // them as f1 = 0 would penalize every model for a label it cannot be scored on
+    const macro = macro_average(supported(per_label_metrics));
     console.log(
       `Overall (macro avg): ${pct(macro.precision)} precision, ${pct(macro.recall)} recall, ${pct(macro.f1)} f1`,
     );
@@ -113,7 +118,7 @@ export class ClassificationCrossEntropy1D extends Benchmarker<ClassificationCros
       precision: macro.precision,
       recall: macro.recall,
       f1: macro.f1,
-      per_label: per_label_metrics.map((m, label) => ({ label, ...m })),
+      per_label: per_label_metrics.map((m, label) => ({ label, support: m.tp + m.fn, ...m })),
     };
     return [overall_pct_n, stats];
   }

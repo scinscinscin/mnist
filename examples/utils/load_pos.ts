@@ -2,7 +2,7 @@ import { Slex, Token as SlexToken } from "@scinorandex/slex";
 import { Sparse, buildProductions } from "@scinorandex/sparse";
 import fs from "fs";
 import path from "path";
-import { PorterStemmer } from "natural";
+import { porter_stemmer } from "./natural";
 import { Matrix } from "../../src/matrix";
 import { Sample, Tensor2D, Tensor3D } from "../../src/network";
 import { load_embeddings } from "./load_model";
@@ -242,7 +242,7 @@ export async function load_pos_multiple<T extends { [key: string]: string }>(
         // If no vector found and TRY_STEMMING is true then try to get the vector from the stemmed version
         // Generally this should lead to lower accuracy since verbs can be stemmed to only nouns while their tag
         // is unchanged.
-        if (vector == null && TRY_STEMMING_WORDS) vector = model.get_vector(PorterStemmer.stem(sample.words[i]));
+        if (vector == null && TRY_STEMMING_WORDS) vector = model.get_vector(porter_stemmer(sample.words[i]));
         if (vector == null) vector = model.get_zero_vector();
 
         word_vectors.push(vector.to_number_array());

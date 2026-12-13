@@ -1,5 +1,5 @@
 import { Sample, TrainingConfig } from "../src/network";
-import { Seed } from "../src/utils/rng";
+import { create_seed, fisher_yates, mulberry32 } from "../src/utils/rng";
 import { create_command } from "./utils/command";
 import { load_mnist, load_mnist_square } from "./utils/load_mnist";
 import { load_pos_multiple } from "./utils/load_pos";
@@ -78,12 +78,20 @@ export function create_training_validation_split<T>(
   validation_split: number,
   full_training_data: boolean,
 ) {
-  const validation_n = Math.floor(all_training.length * validation_split);
-  const training_remaining = all_training.length - validation_n;
+  // random split: positional slicing systematically excludes tail-of-file
+  // data (e.g. every -NONE- token sits in the last 20% of train.json), which
+  // would leave models being benchmarked on a label they never trained on.
+  // fisher_yates sorts in place, so shuffle a copy to keep the caller's array
+  // untouched. A fresh seed per call keeps the split deterministic even if
+  // this function is called more than once per process.
+  const shuffled = fisher_yates(all_training.slice(), mulberry32(create_seed(33)));
+
+  const validation_n = Math.floor(shuffled.length * validation_split);
+  const training_remaining = shuffled.length - validation_n;
   const training_n = full_training_data ? training_remaining : Math.floor(training_remaining * 0.3);
 
-  const validation = all_training.slice(0, validation_n);
-  const training = all_training.slice(validation_n, validation_n + training_n);
+  const validation = shuffled.slice(0, validation_n);
+  const training = shuffled.slice(validation_n, validation_n + training_n);
   return { training, validation };
 }
 

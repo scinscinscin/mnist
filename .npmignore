@@ -1,0 +1,7 @@
+# Publish only the compiled output: everything at the project root is excluded
+# by default. (npm always includes package.json, README, and license files in
+# the tarball regardless of these rules.)
+/*
+
+# ...except the build output that package.json's "main"/"types" point to.
+!/dist/

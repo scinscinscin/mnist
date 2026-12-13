@@ -105,7 +105,3 @@ It also shows all the intermediate activation maps per layer.
 
  - [AI: A Modern Approach](https://aima.cs.berkeley.edu/) - the original CS textbook I used in college to learn Artificial Intelligence, Machine Learning, and Deep Learning.
  - [Understanding Deep Learning](https://udlbook.github.io/udlbook/) - this book inspired me to try implementing MNIST one more time after many failed attempts. It also explained the logic behind CNN based architectures easier.
-
-### AI Disclosure
-
-All forward and backpropogation algorithms were implemented by hand. Qwen 3.8 27B running locally was used to figure out why models weren't training, and to write `predict.html`.

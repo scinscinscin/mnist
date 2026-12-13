@@ -38,21 +38,10 @@ const { opts } = parse_options.extend({
       max: 0.9,
       default: 0.05,
     },
-    select_metric: {
-      aliases: ["metric"],
-      description:
-        "Benchmark stat used to select the best weights and drive early stopping: accuracy, f1, precision, or recall (default: f1)",
-      type: "string",
-      default: "f1",
-    },
   },
 })(process.argv.slice(2));
 
-const SELECTION_METRICS = ["accuracy", "f1", "precision", "recall"] as const;
 async function main() {
-  if (!SELECTION_METRICS.includes(opts.select_metric as (typeof SELECTION_METRICS)[number]))
-    throw new Error(`--select-metric must be one of ${SELECTION_METRICS.join(", ")}, got "${opts.select_metric}"`);
-
   const MAX_SEQUENCE_LENGTH = 120;
   const { training, testing, validation, embedding_size, tags } = await load_pos_dataset({
     full_training_data: opts.full_training_data,
@@ -95,7 +84,7 @@ async function main() {
     ...to_base_config(opts),
     learning_rate: new AdamW({ scheduler }),
     best_weights: "weights_pos_transformers_best.json",
-    best_metric: (stats) => stats[opts.select_metric as (typeof SELECTION_METRICS)[number]],
+    best_metric: (stats) => stats.f1,
   };
 
   const [_, epoch, benchmarks] = await model.train(training, config);

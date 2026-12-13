@@ -19,6 +19,15 @@ const { opts } = parse_options.extend({
       type: "boolean",
       default: false,
     },
+
+    label_smoothing: {
+      aliases: ["smoothing"],
+      description: "Label smoothing alpha for the cross-entropy loss; 0 disables it (default: 0.05)",
+      type: "number",
+      min: 0,
+      max: 0.9,
+      default: 0.05,
+    },
   },
 })(process.argv.slice(2));
 
@@ -38,7 +47,7 @@ async function main() {
       ? new SelfAttentionLayer(HIDDEN_SIZE * 2, (HIDDEN_SIZE * 2) / ATTENTION_HEADS, ATTENTION_HEADS, seed)
       : new IdentityLayer();
 
-  const benchmark = new ClassificationCrossEntropy2D(validation, tags.length, true, 5);
+  const benchmark = new ClassificationCrossEntropy2D(validation, tags.length, true, 5, opts.label_smoothing);
   const model = new NeuralNetwork(benchmark, seed)
     .add_layer(new BiLSTMLayer(embedding_size, HIDDEN_SIZE, seed))
     .add_layer(attention_layer)
@@ -48,9 +57,12 @@ async function main() {
   model.describe({ rows: 1, columns: embedding_size, channels: EXAMPLE_WORD_COUNT });
 
   const append = opts.with_attention ? "_attention" : "";
-  const learning_rate = new AdamW();
-  const best_weights = `weights_pos_bilstm${append}_best.json`;
-  const config: TrainingConfig<typeof benchmark> = { ...to_base_config(opts), learning_rate, best_weights };
+  const config: TrainingConfig<typeof benchmark> = {
+    ...to_base_config(opts),
+    learning_rate: new AdamW(),
+    best_weights: `weights_pos_bilstm${append}_best.json`,
+    best_metric: (stats) => stats.f1,
+  };
 
   const [_, epoch, benchmarks] = await model.train(training, config);
   model.save(`weights_pos_bilstm${append}.json`, { best: true });

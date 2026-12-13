@@ -11,6 +11,16 @@ export function compute_label_metrics(tp: number, fp: number, fn: number): Label
   return { tp, fp, fn, precision, recall, f1 };
 }
 
+/**
+ * Labels that actually occur in the ground truth (support = tp + fn > 0).
+ * Labels that were never true but were predicted anyway (tp = 0, fp > 0) have
+ * no measurable recall, so including them in a macro average would drag the
+ * score toward zero; filter with this before calling macro_average.
+ */
+export function supported(metrics: LabelMetrics[]): LabelMetrics[] {
+  return metrics.filter((m) => m.tp + m.fn > 0);
+}
+
 export function macro_average(metrics: LabelMetrics[]): { precision: number; recall: number; f1: number } {
   if (metrics.length === 0) return { precision: 0, recall: 0, f1: 0 };
 

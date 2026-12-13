@@ -3,6 +3,7 @@ import { Matrix } from "./matrix";
 import { NeuralNetwork, Tensor, Tensor2D, Tensor3D } from "./network";
 import { ClassificationCrossEntropy1D } from "./loss/classification_1d";
 import { ClassificationCrossEntropy2D } from "./loss/classification_2d";
+import { RegressionMSE1D } from "./loss/regression_1d";
 
 // Import the layer modules for their side effect of registering factories, so
 // the architecture can be rebuilt on the worker side.
@@ -95,6 +96,7 @@ function make_loss(lossType: string, labal_count: number, label_smoothing: numbe
   if (lossType === "ClassificationCrossEntropy1D") return new ClassificationCrossEntropy1D([], labal_count);
   if (lossType === "ClassificationCrossEntropy2D")
     return new ClassificationCrossEntropy2D([], labal_count, true, null, label_smoothing);
+  if (lossType === "RegressionMSE1D") return new RegressionMSE1D([]);
   throw new Error(`Worker does not know loss type "${lossType}"`);
 }
 

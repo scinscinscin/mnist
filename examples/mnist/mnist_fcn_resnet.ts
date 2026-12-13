@@ -29,13 +29,16 @@ const learning_rate = new AdamW();
 const config: TrainingConfig<typeof benchmark> = {
   ...to_base_config(opts),
   learning_rate,
-  best_weights: "weights_fcn_resnet_best.json",
+  best_weights: "weights_mnist_fcn_resnet_best.json",
 };
 
-nn.train(training, config).then(([_, epoch, benchmarks]) => {
-  writeFileSync("training_history_fcn_resnet.json", JSON.stringify({ epoch, benchmarks }));
-  nn.save("weights_fcn_resnet.json", { best: true });
+async function main() {
+  const [_, epoch, benchmarks] = await nn.train(training, config);
+  nn.save("weights_mnist_fcn_resnet.json", { best: true });
 
   console.log("\nBenchmarking on unseen test data...");
-  new ClassificationCrossEntropy1D(testing, 10).benchmark(nn);
-});
+  const [, test_stats] = new ClassificationCrossEntropy1D(testing, 10).benchmark(nn);
+  writeFileSync("training_history_mnist_fcn_resnet.json", JSON.stringify({ epoch, benchmarks, test_stats }));
+}
+
+main();

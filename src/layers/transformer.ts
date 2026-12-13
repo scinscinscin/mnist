@@ -1,9 +1,9 @@
-import { LayerFunction, NeuralNetwork } from "@/network";
+import { LayerFunction, NeuralNetwork } from "../network";
 import { ResidualLayer } from "./residual";
 import { SelfAttentionLayer } from "./attention/self_attention";
-import { Seed } from "@/utils/rng";
+import { Seed } from "../utils/rng";
 import { LayerNormLayer } from "./layernorm";
-import { gelu, identity } from "@/activations";
+import { gelu, identity } from "../activations";
 import { SequentialFullyConnectedLayer } from "./sequential";
 import { SeriesLayer } from "./series";
 import { DropoutLayer } from "./dropout";

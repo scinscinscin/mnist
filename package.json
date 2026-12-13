@@ -1,27 +1,32 @@
 {
-  "name": "testing",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "name": "@scinorandex/nets",
+  "version": "0.0.1",
+  "description": "A TypeScript library for creating and training simple neural networks.",
+  "main": "dist/index.js",
   "scripts": {
     "test": "vitest run",
-    "tc": "tsc --noEmit"
+    "tc": "tsc --noEmit",
+    "tc::build": "tsc --project tsconfig.build.json -noEmit",
+    "build": "tsc --project tsconfig.build.json"
   },
-  "keywords": [],
+  "keywords": [
+    "neural-networks",
+    "machine-learning",
+    "deep-learning",
+    "typescript"
+  ],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
-    "typescript": "^7.0.2",
-    "vite": "^8.3.6",
-    "vitest": "^5.1.0"
-  },
-  "dependencies": {
-    "tsx": "^4.23.15",
+    "@scinorandex/embeddings": "^0.0.1",
     "@scinorandex/slex": "^0.3.0",
     "@scinorandex/sparse": "^0.1.6",
-    "@scinorandex/embeddings": "^0.0.1",
     "@types/node": "^26.6.6",
-    "natural": "^8.2.6"
-  }
+    "typescript": "^7.0.2",
+    "vite": "^8.3.6",
+    "vitest": "^5.1.0",
+    "tsx": "^4.23.15"
+  },
+  "dependencies": {}
 }

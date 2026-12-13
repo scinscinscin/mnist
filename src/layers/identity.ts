@@ -1,4 +1,4 @@
-import { Layer, LayerFunction, NeuralNetwork } from "@/network";
+import { Layer, LayerFunction, NeuralNetwork } from "../network";
 
 export class IdentityLayer extends LayerFunction {
   use(nn: NeuralNetwork) {
