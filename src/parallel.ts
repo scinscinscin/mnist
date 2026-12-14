@@ -260,11 +260,16 @@ export class ParallelTrainer {
     const labal_count = loss_fn?.labal_count ?? 0;
     const label_smoothing = loss_fn?.label_smoothing ?? 0;
 
+    // Running from TS source (dev, via tsx) or from the compiled dist (the
+    // published package)? Spawn the matching worker file: worker.ts needs the
+    // tsx CJS hook re-registered (worker threads do not inherit the parent's
+    // loader), while the compiled worker.js runs under plain Node. tsx is only
+    // a devDependency, so the dist path must never reference it.
+    const from_source = __filename.endsWith(".ts");
+
     for (let w = 0; w < numWorkers; w++) {
-      const worker = new Worker(path.join(__dirname, "worker.ts"), {
-        // Worker threads do not inherit the parent's tsx loader, so re-register
-        // the CJS hook (the project is a CommonJS package run via tsx).
-        execArgv: ["--require", "tsx/cjs"],
+      const worker = new Worker(path.join(__dirname, from_source ? "worker.ts" : "worker.js"), {
+        execArgv: from_source ? ["--require", "tsx/cjs"] : [],
         workerData: {
           type: "init",
           layers: serialized_layers,
