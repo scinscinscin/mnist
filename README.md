@@ -56,6 +56,54 @@ nn.train(shuffled_training, { max_epochs, batch_size, learning_rate, best_weight
   .save("weights_cnn.json");
 ```
 
+### Parallel training
+
+Set `parallel` to the number of worker threads to train data-parallel: each mini-batch is split across the workers, which read the shared weights and write per-worker gradient regions in shared memory; the main thread combines the gradients in a fixed order and applies the optimizer, so a given worker count is deterministic. Parallel training requires an `Optimizer` (e.g. `new AdamW()`) as the `learning_rate`, not a plain number.
+
+```ts
+nn.train(shuffled_training, { max_epochs, batch_size, parallel: 4, learning_rate: new AdamW() });
+```
+
+### Custom benchmarkers
+
+The library ships with `ClassificationCrossEntropy1D`, `ClassificationCrossEntropy2D` and `RegressionMSE1D`, but any `Benchmarker` subclass works. Implement `benchmark`, `compute_loss` and `compute_error`, and — if your benchmarker's compute methods depend on construction parameters beyond the label and prediction — override `worker_config()` to return the plain data the parallel worker needs to rebuild it:
+
+```ts
+import { Benchmarker, NeuralNetwork, Sample, Tensor, Tensor2D, register_benchmarker } from "@scinorandex/nets";
+
+class MyBenchmark extends Benchmarker<{ mse: number }> {
+  constructor(public readonly samples: Sample[], public readonly weight: number) {
+    super();
+  }
+
+  compute_error(label: Tensor, pred: Tensor): Tensor2D {
+    /* ... */
+  }
+  compute_loss(label: Tensor, pred: Tensor): number {
+    /* ... */
+  }
+  benchmark(nn: NeuralNetwork): [number, { mse: number }] {
+    /* ... */
+  }
+
+  worker_config() {
+    return { weight: this.weight };
+  }
+}
+
+// The factory the parallel worker uses to rebuild the benchmarker; the
+// benchmark samples stay on the main thread, so it is constructed without any.
+register_benchmarker("MyBenchmark", (c) => new MyBenchmark([], c.weight));
+```
+
+Worker threads do not share the main thread's module registry, so a custom benchmarker's registration must run inside the worker: put the `register_benchmarker` call in its own module and pass its path as `benchmarker_module` (absolute, or relative to the working directory). The worker requires it for the registration side effect, then rebuilds the benchmarker from `worker_config()`. The library's built-in benchmarkers register themselves and need no module.
+
+```ts
+import path from "node:path";
+
+nn.train(shuffled_training, { max_epochs, batch_size, parallel: 4, benchmarker_module: path.resolve(__dirname, "my_benchmark") });
+```
+
 ### Visualization
 
 `to_svg` renders a network as a standalone SVG architectural diagram: an Input node, one node per layer, and an Output node, each drawn to reflect the shape of the data - grids for spatial tensors, columns of neurons for fully connected layers, cells with a recurrence arrow for RNNs, a skip arch for residual layers, and a bell-curve cell for layer normalization. Each node is labeled with the size of the data flowing into it, so layer nodes show their input size and the Output node shows the network's final output size.

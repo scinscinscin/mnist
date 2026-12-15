@@ -4,7 +4,7 @@ import { Matrix } from "./matrix";
 import { NeuralNetwork, Sample, Tensor, Tensor2D, Tensor3D, TrainingConfig } from "./network";
 import type { Optimizer } from "./loss/adamw";
 import { tqdm } from "./utils/tqdm";
-import { fisher_yates, mulberry32, mulberry32_int, Seed } from "./utils/rng";
+import { create_seed, fisher_yates, mulberry32, mulberry32_int, Seed } from "./utils/rng";
 
 // Describes how to rebuild a Tensor from a flat Float32 region. For "2d" the
 // region is a single rows x cols matrix; for "3d" the region holds T matrices
@@ -143,7 +143,13 @@ export class ParallelTrainer {
    * Set up shared buffers, point the network's parameters at the shared weight
    * region, and spawn the workers. Must be awaited before runEpoch.
    */
-  static async create(nn: NeuralNetwork, numWorkers: number, samples: Sample[], seed: Seed): Promise<ParallelTrainer> {
+  static async create(
+    nn: NeuralNetwork,
+    numWorkers: number,
+    samples: Sample[],
+    seed: Seed,
+    benchmarker_module?: string,
+  ): Promise<ParallelTrainer> {
     if (numWorkers < 1) throw new Error(`parallel must be >= 1, got ${numWorkers}`);
 
     // Lay out every parameter matrix in a deterministic (layer) order.
@@ -233,6 +239,15 @@ export class ParallelTrainer {
       layer.set_param_matrices(views);
     }
 
+    // The Seed object is stateful: every get() advances it, and runEpoch's
+    // per-epoch shuffle consumes one value per epoch. Deriving the workers'
+    // initial seeds must not shift that stream, or the parallel path would
+    // shuffle differently from the serial reference: take the current value
+    // once, rebase the trainer's shuffle stream onto it, and derive each
+    // worker's seed from an independent copy of it.
+    const seed_value = seed.get();
+    const shuffle_seed = create_seed(seed_value);
+
     const trainer = new ParallelTrainer(
       nn,
       numWorkers,
@@ -249,7 +264,7 @@ export class ParallelTrainer {
       inputOffsets,
       labelOffsets,
       maskOffsets,
-      seed,
+      shuffle_seed,
     );
     trainer.mainParamViews = mainParamViews;
 
@@ -257,8 +272,20 @@ export class ParallelTrainer {
     const serialized_layers = nn.layers.map((l) => ({ type: l.type, params: l.get_params(), ...l.to_json() }));
     const loss_fn = (nn as any).loss_fn;
     const lossType = loss_fn?.constructor?.name ?? "";
-    const labal_count = loss_fn?.labal_count ?? 0;
-    const label_smoothing = loss_fn?.label_smoothing ?? 0;
+    // The benchmarker's plain worker config (see Benchmarker.worker_config):
+    // everything the worker-side copy needs to reproduce the main thread's
+    // loss and error. Benchmark samples stay on this thread.
+    const worker_config = typeof loss_fn?.worker_config === "function" ? loss_fn.worker_config() : {};
+    // A custom benchmarker's factory is registered as an import side effect of
+    // the user's module, which the worker has never loaded (worker threads do
+    // not inherit the main thread's module registry). Resolve the path here so
+    // the worker can require it directly; built-in benchmarkers need no module.
+    const benchmarkerModule =
+      benchmarker_module != null
+        ? path.isAbsolute(benchmarker_module)
+          ? benchmarker_module
+          : path.resolve(process.cwd(), benchmarker_module)
+        : null;
 
     // Running from TS source (dev, via tsx) or from the compiled dist (the
     // published package)? Spawn the matching worker file: worker.ts needs the
@@ -266,10 +293,15 @@ export class ParallelTrainer {
     // loader), while the compiled worker.js runs under plain Node. tsx is only
     // a devDependency, so the dist path must never reference it.
     const from_source = __filename.endsWith(".ts");
+    // A TypeScript benchmarker module can only be required by the worker through
+    // the tsx hook, so register it there too (worker threads don't inherit the
+    // parent's loader). tsx is guaranteed present in any project running a .ts
+    // benchmarker under tsx; the plain-.js dist path still never references it.
+    const needs_tsx_loader = from_source || (benchmarkerModule != null && benchmarkerModule.endsWith(".ts"));
 
     for (let w = 0; w < numWorkers; w++) {
       const worker = new Worker(path.join(__dirname, from_source ? "worker.ts" : "worker.js"), {
-        execArgv: from_source ? ["--require", "tsx/cjs"] : [],
+        execArgv: needs_tsx_loader ? ["--require", "tsx/cjs"] : [],
         workerData: {
           type: "init",
           layers: serialized_layers,
@@ -286,9 +318,9 @@ export class ParallelTrainer {
           labelOffsets,
           maskOffsets,
           lossType,
-          labal_count,
-          label_smoothing,
-          initial_seed: mulberry32_int(seed)(),
+          workerConfig: worker_config,
+          benchmarkerModule,
+          initial_seed: mulberry32_int(create_seed(seed_value + w))(),
         },
       });
       let resolveReady: () => void = () => {};

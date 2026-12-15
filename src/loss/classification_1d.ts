@@ -1,4 +1,4 @@
-import { Benchmarker, NeuralNetwork, Sample, Tensor, Tensor2D } from "../network";
+import { Benchmarker, NeuralNetwork, Sample, Tensor, Tensor2D, register_benchmarker } from "../network";
 import { compute_label_metrics, macro_average, pct, supported } from "../metrics";
 
 export type ClassificationCrossEntropy1DStats = {
@@ -26,6 +26,13 @@ export class ClassificationCrossEntropy1D extends Benchmarker<ClassificationCros
     public readonly top_k: number | null = null,
   ) {
     super();
+  }
+
+  // Everything the worker needs to rebuild this benchmarker: its compute
+  // methods depend only on these two scalars (top_k affects benchmark alone,
+  // which runs on the main thread, but is carried for completeness).
+  worker_config(): { [key: string]: any } {
+    return { labal_count: this.labal_count, top_k: this.top_k };
   }
 
   compute_error(label: Tensor, pred: Tensor): Tensor2D {
@@ -123,3 +130,8 @@ export class ClassificationCrossEntropy1D extends Benchmarker<ClassificationCros
     return [overall_pct_n, stats];
   }
 }
+
+// Register for parallel training: the worker rebuilds this benchmarker from
+// its worker_config() via this factory (with no samples; benchmarking stays
+// on the main thread).
+register_benchmarker("ClassificationCrossEntropy1D", (c) => new ClassificationCrossEntropy1D([], c.labal_count, c.top_k));

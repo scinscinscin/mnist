@@ -1,4 +1,4 @@
-import { Benchmarker, NeuralNetwork, Sample, Tensor, Tensor2D } from "../network";
+import { Benchmarker, NeuralNetwork, Sample, Tensor, Tensor2D, register_benchmarker } from "../network";
 
 export type RegressionMSE1DStats = {
   mse: number;
@@ -85,3 +85,9 @@ export class RegressionMSE1D extends Benchmarker<RegressionMSE1DStats> {
     return [r2 * 100, { mse, rmse, mae, r2 }];
   }
 }
+
+// Register for parallel training: this benchmarker's compute methods depend on
+// nothing beyond the label and prediction, so the default (empty) worker config
+// is enough; the worker rebuilds it with no samples (benchmarking stays on the
+// main thread).
+register_benchmarker("RegressionMSE1D", () => new RegressionMSE1D([]));

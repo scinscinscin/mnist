@@ -1,5 +1,14 @@
 import { Matrix } from "../matrix";
-import { Benchmarker, NeuralNetwork, Sample, Tensor, Tensor2D, Tensor3D, validate_step_mask } from "../network";
+import {
+  Benchmarker,
+  NeuralNetwork,
+  Sample,
+  Tensor,
+  Tensor2D,
+  Tensor3D,
+  register_benchmarker,
+  validate_step_mask,
+} from "../network";
 import { compute_label_metrics, macro_average, pct, supported } from "../metrics";
 
 export type ClassificationCrossEntropy2DStats = {
@@ -39,6 +48,19 @@ export class ClassificationCrossEntropy2D extends Benchmarker<ClassificationCros
     super();
     if (label_smoothing < 0 || label_smoothing >= 1)
       throw new Error(`label_smoothing must be in [0, 1), got ${label_smoothing}`);
+  }
+
+  // Everything the worker needs to rebuild this benchmarker: scale_outputs and
+  // label_smoothing change the loss and the error, so the worker's copy must
+  // match the main thread's instance exactly (top_k affects benchmark alone,
+  // which runs on the main thread, but is carried for completeness).
+  worker_config(): { [key: string]: any } {
+    return {
+      labal_count: this.labal_count,
+      scale_outputs: this.scale_outputs,
+      top_k: this.top_k,
+      label_smoothing: this.label_smoothing,
+    };
   }
 
   compute_error(label: Tensor, pred: Tensor, mask?: Tensor2D): Tensor3D {
@@ -189,3 +211,10 @@ export class ClassificationCrossEntropy2D extends Benchmarker<ClassificationCros
     return [overall_pct_n, stats];
   }
 }
+
+// Register for parallel training: the worker rebuilds this benchmarker from
+// its worker_config() via this factory (with no samples; benchmarking stays
+// on the main thread).
+register_benchmarker("ClassificationCrossEntropy2D", (c) =>
+  new ClassificationCrossEntropy2D([], c.labal_count, c.scale_outputs, c.top_k, c.label_smoothing),
+);

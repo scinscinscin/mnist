@@ -54,6 +54,15 @@ export type TrainingConfig<T extends Benchmarker<any>> = {
    */
   parallel?: number;
   /**
+   * Module that registers the benchmarker's factory via register_benchmarker.
+   * Required for parallel training (config.parallel) with a benchmarker that
+   * is not one of the library's built-ins: worker threads do not share the
+   * main thread's module registry, so the worker requires this module for its
+   * registration side effect. Absolute, or relative to the process working
+   * directory.
+   */
+  benchmarker_module?: string;
+  /**
    * Score computed from the benchmark stats that drives best-weights selection
    * and early stopping (e.g. `(stats) => stats.f1` to select on macro F1
    * instead of the benchmark's primary figure). Defaults to the benchmark's
@@ -79,6 +88,32 @@ type LayerFactory = (data: any, seed?: Seed) => Layer;
 const layer_factories = new Map<string, LayerFactory>();
 export function register_layer(type: string, factory: LayerFactory) {
   layer_factories.set(type, factory);
+}
+
+type BenchmarkerFactory = (config: { [key: string]: any }) => Benchmarker<any>;
+const benchmarker_factories = new Map<string, BenchmarkerFactory>();
+/**
+ * Register a benchmarker factory so parallel training can rebuild the
+ * benchmarker inside worker threads. The factory receives the plain config
+ * object the benchmarker's worker_config() returned on the main thread (the
+ * benchmark samples themselves stay on the main thread; workers only need
+ * compute_loss/compute_error). Custom benchmarkers must call this from a
+ * module and pass its path as the benchmarker_module training config; the
+ * library's built-in losses register themselves on import.
+ */
+export function register_benchmarker(type: string, factory: BenchmarkerFactory) {
+  benchmarker_factories.set(type, factory);
+}
+
+// Rebuild a benchmarker from its type name and worker config. Parallel workers
+// use this on their side of the spawn boundary.
+export function benchmarker_from_config(type: string, config: { [key: string]: any }): Benchmarker<any> {
+  const factory = benchmarker_factories.get(type);
+  if (factory == null)
+    throw new Error(
+      `No benchmarker factory registered for type "${type}"; custom benchmarkers must register via register_benchmarker in the module passed as the benchmarker_module training config`,
+    );
+  return factory(config);
 }
 
 // Rebuild a single layer from its serialized form (the same shape write/
@@ -384,7 +419,13 @@ export class NeuralNetwork<ReturnedStatistics = any> {
     const epoch_history = [] as { loss: number; time: number }[];
     const benchmark_history = [] as { epoch: number; stats: any }[];
 
-    const trainer = await ParallelTrainer.create(this, config.parallel as number, unshuffled, this.seed);
+    const trainer = await ParallelTrainer.create(
+      this,
+      config.parallel as number,
+      unshuffled,
+      this.seed,
+      config.benchmarker_module,
+    );
     try {
       for (let i = 0; i <= max_epochs; i++) {
         const [epoch_loss, epoch_time] = await trainer.runEpoch(i, config);
@@ -433,6 +474,18 @@ export abstract class Benchmarker<ReturnedStatistics> {
   // result
   abstract compute_loss(label: Tensor, pred: Tensor, mask?: Tensor2D): number;
   abstract compute_error(label: Tensor, pred: Tensor, mask?: Tensor2D): Tensor;
+
+  /**
+   * Plain, structured-cloneable data the parallel worker needs to rebuild this
+   * benchmarker (workers only run compute_loss/compute_error; benchmark data
+   * such as the samples stays on the main thread). The factory registered for
+   * this benchmarker's type via register_benchmarker receives exactly this
+   * object. Defaults to {} for benchmarkers whose compute methods depend on
+   * nothing beyond the label and prediction.
+   */
+  worker_config(): { [key: string]: any } {
+    return {};
+  }
 }
 
 export type Description = { rows: number; columns: number; channels?: number };

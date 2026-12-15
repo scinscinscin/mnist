@@ -1,9 +1,13 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { Matrix } from "./matrix";
-import { NeuralNetwork, Tensor, Tensor2D, Tensor3D } from "./network";
-import { ClassificationCrossEntropy1D } from "./loss/classification_1d";
-import { ClassificationCrossEntropy2D } from "./loss/classification_2d";
-import { RegressionMSE1D } from "./loss/regression_1d";
+import { NeuralNetwork, Tensor, Tensor2D, Tensor3D, benchmarker_from_config } from "./network";
+
+// Import the loss modules for their side effect of registering benchmarker
+// factories, so the benchmarker can be rebuilt on the worker side. Custom
+// benchmarkers register from the module passed as benchmarkerModule at spawn.
+import "./loss/classification_1d";
+import "./loss/classification_2d";
+import "./loss/regression_1d";
 
 // Import the layer modules for their side effect of registering factories, so
 // the architecture can be rebuilt on the worker side.
@@ -50,8 +54,12 @@ type InitMessage = {
   // sample has no mask). Null when no sample carries a mask.
   maskOffsets: number[] | null;
   lossType: string;
-  labal_count: number;
-  label_smoothing: number;
+  // Plain config from the benchmarker's worker_config() on the main thread;
+  // fed to the factory registered for lossType.
+  workerConfig: { [key: string]: any };
+  // Absolute path to the module that registers a custom benchmarker factory
+  // (required via register_benchmarker), null for the library's built-ins.
+  benchmarkerModule: string | null;
   initial_seed: number;
 };
 
@@ -92,12 +100,12 @@ function mask_from_region(idx: number): Tensor2D | undefined {
   return new Tensor2D(Matrix.from_buffer(region.rows, len / region.rows, f64));
 }
 
-function make_loss(lossType: string, labal_count: number, label_smoothing: number): any {
-  if (lossType === "ClassificationCrossEntropy1D") return new ClassificationCrossEntropy1D([], labal_count);
-  if (lossType === "ClassificationCrossEntropy2D")
-    return new ClassificationCrossEntropy2D([], labal_count, true, null, label_smoothing);
-  if (lossType === "RegressionMSE1D") return new RegressionMSE1D([]);
-  throw new Error(`Worker does not know loss type "${lossType}"`);
+function make_loss(msg: InitMessage): any {
+  // A custom benchmarker's factory is registered as an import side effect of
+  // the user's module; requiring it here makes the factory available for the
+  // lookup below. Built-in benchmarkers register when their modules load.
+  if (msg.benchmarkerModule != null) require(msg.benchmarkerModule);
+  return benchmarker_from_config(msg.lossType, msg.workerConfig);
 }
 
 const port = parentPort;
@@ -128,7 +136,7 @@ let accum: Matrix[];
 let accumLayerOffset: number[]; // per layer: start index into accum
 
 function setup(msg: InitMessage) {
-  loss_fn = make_loss(msg.lossType, msg.labal_count, msg.label_smoothing ?? 0);
+  loss_fn = make_loss(msg);
   nn = NeuralNetwork.from_serialized(loss_fn, msg.layers, create_seed(msg.initial_seed));
   layout = msg.layout;
   layerParamCounts = msg.layerParamCounts;
